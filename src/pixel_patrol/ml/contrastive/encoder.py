@@ -14,7 +14,7 @@ import torch
 from torch import nn
 
 from pixel_patrol.analysis.radar import to_db
-from pixel_patrol.data.stack import ImageStack
+from pixel_patrol.data.stack import ImageStack, nanmedian
 
 # Typical backscatter of land at 10 m, used to scale the input to about [-2, 2].
 DB_MEAN = {"VV": -12.0, "VH": -19.0}
@@ -53,9 +53,9 @@ class SarEncoder(nn.Module):
         super().__init__()
         self.config = config or EncoderConfig()
         width = self.config.width
-        layers: list[nn.Module] = [*_conv_block(len(INPUT_BANDS), width, dilation=1)]
+        layers: list[nn.Module] = [*conv_block(len(INPUT_BANDS), width, dilation=1)]
         for dilation in self.config.dilations:
-            layers += _conv_block(width, width, dilation)
+            layers += conv_block(width, width, dilation)
         layers.append(nn.Conv2d(width, self.config.embedding_dim, kernel_size=1))
         self.layers = nn.Sequential(*layers)
 
@@ -71,7 +71,8 @@ class SarEncoder(nn.Module):
         return self(batch)[0].cpu().numpy()
 
 
-def _conv_block(in_channels: int, out_channels: int, dilation: int) -> list[nn.Module]:
+def conv_block(in_channels: int, out_channels: int, dilation: int) -> list[nn.Module]:
+    """A 3x3 convolution that keeps the image size, with normalisation and ReLU."""
     return [
         nn.Conv2d(
             in_channels,
@@ -91,8 +92,17 @@ def encoder_input(s1: ImageStack) -> np.ndarray:
 
     Pixels without data become 0, the typical value.
     """
-    channels = []
-    for band in INPUT_BANDS:
-        db = to_db(np.maximum(s1.median(band), 1e-6))
-        channels.append(np.nan_to_num((db - DB_MEAN[band]) / DB_STD))
+    return _normalise([s1.median(band) for band in INPUT_BANDS])
+
+
+def normalised_db(passes: np.ndarray) -> np.ndarray:
+    """The same as :func:`encoder_input` for a ``(T, H, W, 2)`` array of VV and VH passes."""
+    return _normalise(list(np.moveaxis(nanmedian(passes), -1, 0)))
+
+
+def _normalise(medians: list[np.ndarray]) -> np.ndarray:
+    channels = [
+        np.nan_to_num((to_db(np.maximum(median, 1e-6)) - DB_MEAN[band]) / DB_STD)
+        for band, median in zip(INPUT_BANDS, medians, strict=True)
+    ]
     return np.clip(np.stack(channels), -4, 4).astype(np.float32)

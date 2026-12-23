@@ -440,9 +440,18 @@ trains on the radar data that earlier runs downloaded.
      `weights/sar_contrastive.pt`.
    - `EPOCHS`: the number of training rounds, for example `20`.
 
-   The command prints the number of training pairs, the loss of each epoch, and the
-   calibrated thresholds. Loading the data can take a few minutes. On a CPU, an epoch of the
-   default size takes about a minute.
+   If some of your areas have constant activity, such as ports, add
+   `--busy AREA_NAME [AREA_NAME ...]`. The training then never treats two different months of
+   these areas as an example of "no change".
+
+   To also train on real construction, add `--construction GEOJSON_FILE`, a file with the
+   outlines of construction sites whose downloads are in `DATA_DIR`. For the format and the
+   included example, `examples/construction_sites.geojson`, see
+   [docs/machine-learning.md](docs/machine-learning.md#real-construction-sites).
+
+   The command prints the number of training areas, the loss of each epoch, and the
+   calibrated thresholds. Preparing the image crops takes most of the time: with 16 workers
+   and a GPU, an epoch of the default size takes about 20 seconds.
 
 1. Run an analysis with the trained model:
 
@@ -461,10 +470,15 @@ The training command has the following options:
 |---|---|---|
 | `--data` | `outputs` | The directory to search for `*_s1_*.nc` files. |
 | `--output` | `weights/sar_contrastive.pt` | The checkpoint file to write. |
+| `--busy` | None | Areas with constant activity, such as ports. Their months are never compared with each other in training. |
+| `--construction` | None | A GeoJSON file with outlines of real construction sites to train on. |
+| `--comparison` | `learned` | How two images are compared: `learned`, with a small trained network, or `distance`, the distance between their embeddings. |
+| `--variation` | Off | Also give the learned comparison each difference relative to the usual variation of the pixel. |
 | `--epochs` | `20` | The number of epochs. |
-| `--batch-size` | `16` | The number of image crops in each training step. |
-| `--crops-per-epoch` | `1024` | The number of random crops in each epoch. |
-| `--learning-rate` | `0.001` | The learning rate of the Adam optimizer. |
+| `--batch-size` | `32` | The number of image crops in each training step. |
+| `--crops-per-epoch` | `2400` | The number of random crops in each epoch. |
+| `--learning-rate` | `0.003` | The peak learning rate of the AdamW optimizer. |
+| `--workers` | Up to `8` | The number of processes that prepare image crops. |
 | `--device` | `auto` | `cpu`, `cuda`, or `auto`, which uses a GPU when one is available. |
 | `--seed` | `0` | The random seed, for reproducible training. |
 
@@ -473,42 +487,52 @@ The training command has the following options:
 The training code is in
 [`src/pixel_patrol/ml/`](src/pixel_patrol/ml/). It works as follows:
 
-1. **Build pairs of images that show no change.** For every month in the cached data,
-   pixel-patrol splits the radar passes into two halves, alternating within each orbit
-   track, and computes a median image of each half. The two images show the same objects
-   and structures; they differ only in speckle, weather, and moisture. These differences
-   are exactly what a change detector should ignore. (Code: `ml/contrastive/pairs.py`.)
+1. **Draw pairs of images that show no change.** Each pair shows the same place from the same
+   orbit track, which is exactly what the detector compares later. The two images are medians
+   of two random groups of passes, either of one month or of two different months. They
+   differ in speckle, weather, moisture, and season, which a change detector should ignore.
+   Areas marked with `--busy` only give pairs within one month.
+   (Code: `ml/contrastive/pairs.py`.)
 
-1. **Augment the pairs.** Each training step uses random 64 x 64 pixel crops of the pairs.
-   Both images of a pair get the same crop, rotation, and flip, so the same pixel shows the
-   same place. Each image also gets its own random noise and brightness offset, which the
-   model learns to ignore.
+1. **Insert changes.** In most pairs, the training adds the radar signature of bright places,
+   such as buildings and metal, to one of the images, with a random position, shape, and
+   strength. The signatures come from the training images themselves. This way, the model
+   sees examples of real-looking change, and pixel-patrol knows which pixels changed. With
+   `--construction`, about a third of the pairs come from real construction sites instead.
+
+1. **Augment the pairs.** Each training step uses random 96 x 96 pixel crops. Both images of
+   a pair get the same rotation and flip. One image also gets a random brightness shift,
+   which the model learns to ignore.
 
 1. **Compute embeddings.** The SAR encoder turns each image into an *embedding* for every
    pixel: a list of 32 numbers that describes the pixel and about 330 meters around it. The
    encoder is a fully convolutional network with dilated convolutions.
    (Code: `ml/contrastive/encoder.py`.)
 
-1. **Apply the contrastive loss.** The training compares embeddings at sampled pixels, 8
-   pixels apart. The loss, called *InfoNCE*, rewards the model when the embedding of a pixel
-   in one image is most similar to the embedding of the same pixel in the other image, and
-   different from the embeddings of all other pixels. The model therefore learns to describe
-   the structure of a place (buildings, vehicles, fields, forest), and to ignore speckle and
-   weather. (Code: `ml/contrastive/loss.py`.)
+1. **Compare the embeddings.** A second, smaller network sees both embeddings of a pixel and
+   the measured difference in dB. It scores whether the pixel became brighter or darker.
+   (Code: `ml/contrastive/comparison.py`.)
 
-1. **Calibrate the thresholds.** pixel-patrol keeps 10% of the pairs aside. After training,
-   it measures the distances between their embeddings, which show no change. The `normal`
-   threshold is the distance that only 0.5% of these pixels exceed; the `high` threshold is
-   the distance that 2% exceed.
+1. **Apply the loss.** The loss rewards correct "brighter", "darker", and "unchanged" scores.
+   It also rewards embeddings that are similar where nothing changed and different where
+   something did. A small extra term, called *InfoNCE*, keeps the embeddings of different
+   places apart. (Code: `ml/contrastive/loss.py`.)
+
+1. **Calibrate the thresholds.** pixel-patrol keeps the right-hand third of every image
+   aside. After training, it scores no-change pairs from these parts. The `normal` threshold
+   is the score that only 0.5% of these pixels exceed; the `high` threshold is the score that
+   2% exceed.
 
 1. **Save a checkpoint.** The checkpoint file contains the network architecture, the trained
    weights, the thresholds, and notes about the training run. (Code:
    `ml/contrastive/checkpoint.py`.)
 
 When you run an analysis with the checkpoint, the `ContrastiveDetector` embeds the median
-image of each period for each orbit track. The change score of a pixel is the *cosine
-distance* between its two embeddings, averaged over the tracks. The `classic` detector,
-running alongside, decides whether the change is an increase or a decrease.
+image of each period for each orbit track, and compares them. The change score of a pixel is
+the average over the tracks that cover it. Checkpoints trained with `--comparison distance`,
+and older ones, use the *cosine distance* between the embeddings. For these, the `classic`
+detector decides whether the change is an increase or a decrease, and pixels whose
+backscatter changed by less than 1.5 dB don't count.
 
 For design decisions and open questions, such as evaluation data and other kinds of training
 pairs, see [docs/machine-learning.md](docs/machine-learning.md).
