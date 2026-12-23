@@ -171,19 +171,21 @@ class RadarDifferenceDetector:
 def track_matched_difference_db(
     before: ImageStack, after: ImageStack, band: str, smooth_px: int = 3
 ) -> np.ndarray:
-    """Mean over shared orbit tracks of (median after - median before), in dB."""
-    tracks_before, tracks_after = radar.split_by_track(before), radar.split_by_track(after)
-    shared = sorted(set(tracks_before) & set(tracks_after))
-    if not shared:
-        return smoothed_median_db(after, band, smooth_px) - smoothed_median_db(
-            before, band, smooth_px
+    """Mean over shared orbit tracks of (median after - median before), in dB.
+
+    A track only counts where it has data in both periods. The edge of a track moves a little
+    from pass to pass, and comparing data with no data would look like a huge change.
+    """
+    total = np.zeros(before.shape)
+    count = np.zeros(before.shape)
+    for first, second in radar.track_pairs(before, after):
+        covered = radar.footprint([first, second], border_px=smooth_px // 2 + 1)
+        difference = smoothed_median_db(second, band, smooth_px) - smoothed_median_db(
+            first, band, smooth_px
         )
-    differences = [
-        smoothed_median_db(tracks_after[track], band, smooth_px)
-        - smoothed_median_db(tracks_before[track], band, smooth_px)
-        for track in shared
-    ]
-    return np.mean(differences, axis=0)
+        total[covered] += difference[covered]
+        count += covered
+    return total / np.maximum(count, 1)
 
 
 def smoothed_median_db(s1: ImageStack, band: str, smooth_px: int) -> np.ndarray:

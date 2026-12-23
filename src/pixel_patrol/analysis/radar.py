@@ -44,6 +44,16 @@ def split_by_track(s1: ImageStack) -> dict[int, ImageStack]:
     return {track: s1.select(passes) for track, passes in indices.items()}
 
 
+def track_pairs(before: ImageStack, after: ImageStack) -> list[tuple[ImageStack, ImageStack]]:
+    """The passes of both periods for every orbit track they share.
+
+    Without a shared track, the only pair is all passes of both periods.
+    """
+    tracks_before, tracks_after = split_by_track(before), split_by_track(after)
+    shared = sorted(set(tracks_before) & set(tracks_after))
+    return [(tracks_before[t], tracks_after[t]) for t in shared] or [(before, after)]
+
+
 def interleaved_halves(s1: ImageStack) -> tuple[ImageStack, ImageStack] | None:
     """Split a stack into two halves by alternating passes within each track.
 

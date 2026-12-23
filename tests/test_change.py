@@ -98,3 +98,17 @@ def test_readme_detector_example(monkeypatch):
     months = month_windows(date(2021, 1, 1), date(2021, 6, 30))
     result = buildup.analyse(s1, None, months, detector)
     assert result.detector == "vh-only" and result.month_changes[2].new_ha > 0.5
+
+
+def test_moving_track_edge_is_not_a_change():
+    """One of two tracks covers part of the area, and its edge moves between the periods."""
+    before = radar_stack(DATES, shape=(80, 80), seed=1)
+    after = radar_stack(DATES, shape=(80, 80), seed=2)
+    partial = min(radar.track_of(day) for day in DATES)
+    for stack, edge in ((before, 30), (after, 40)):
+        for index, day in enumerate(stack.dates):
+            if radar.track_of(day) == partial:
+                stack.data[index, :, :edge] = np.nan
+    assert len({radar.track_of(day) for day in DATES}) > 1
+    difference = track_matched_difference_db(before, after, "VV")
+    assert np.abs(difference[5:-5, 5:-5]).max() < 6
