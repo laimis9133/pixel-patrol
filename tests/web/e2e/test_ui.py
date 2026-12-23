@@ -128,3 +128,30 @@ def test_failed_job_and_edit_rerun(app: Page):
     expect(tid(app, "mode-patrol")).to_have_attribute("aria-checked", "true")
     expect(tid(app, "aoi-name")).to_have_value("should-fail")
     plan_state(app, "ok")
+
+
+def test_choose_model_detector(app: Page):
+    app.evaluate(f"window.pixelPatrol.setAoi({json.dumps(SQUARE)})")
+    expect(tid(app, "detector-classic")).to_have_attribute("aria-checked", "true")
+    tid(app, "detector-learned").click()
+    expect(tid(app, "detector-learned")).to_have_attribute("aria-checked", "true")
+    expect(tid(app, "plan")).to_contain_text("Detector: trained model")
+    tid(app, "mode-patrol").click()  # airfields have no model
+    expect(tid(app, "detectors")).to_be_hidden()
+
+
+def test_delete_report(app: Page):
+    app.evaluate(f"window.pixelPatrol.setAoi({json.dumps(SQUARE)})")
+    tid(app, "aoi-name").fill("delete-me")
+    plan_state(app, "ok")
+    tid(app, "run").click()
+    expect(tid(app, "detail-status")).to_have_text("succeeded", timeout=10_000)
+    tid(app, "tab-reports").click()
+    item = tid(app, "report-item").filter(has_text="delete-me")
+    expect(item).to_have_count(1)
+    app.once("dialog", lambda dialog: dialog.dismiss())
+    item.get_by_test_id("delete-report").click()
+    expect(item).to_have_count(1)
+    app.once("dialog", lambda dialog: dialog.accept())
+    item.get_by_test_id("delete-report").click()
+    expect(item).to_have_count(0)

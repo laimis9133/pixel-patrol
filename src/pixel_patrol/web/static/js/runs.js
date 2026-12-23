@@ -96,17 +96,46 @@ export function initRuns({ onShowArea, onEdit, toast }) {
   return { refresh, showDetail, getJobs: () => jobs };
 }
 
-export async function loadReports() {
+/** "Reports" tab: every report in the output directory, each with a delete button. */
+export function initReports({ toast, onDeleted }) {
   const el = $("#report-list");
-  const reports = await api.reports();
-  el.replaceChildren(...(reports.length ? reports : [null]).map((r) => {
+
+  async function refresh() {
+    let reports;
+    try {
+      reports = await api.reports();
+    } catch (e) {
+      toast(`Could not load reports: ${e.message}`, true);
+      return;
+    }
+    $("#reports-empty").hidden = reports.length > 0;
+    el.replaceChildren(...reports.map(item));
+  }
+
+  function item(r) {
     const li = document.createElement("li");
     li.dataset.testid = "report-item";
-    li.innerHTML = r
-      ? `<a href="${esc(r.url)}" target="_blank" rel="noopener"><strong>${esc(r.aoi)}</strong></a>
-         <span class="muted small">${esc(r.run)} · ${esc(r.modified)}</span>`
-      : '<span class="muted">No reports yet.</span>';
-    if (r) li.addEventListener("click", (e) => { if (e.target.tagName !== "A") window.open(r.url, "_blank"); });
+    li.innerHTML = `
+      <a href="${esc(r.url)}" target="_blank" rel="noopener"><strong>${esc(r.aoi)}</strong></a>
+      <button type="button" class="icon-btn" data-testid="delete-report" title="Delete report"
+        aria-label="Delete report ${esc(r.aoi)} ${esc(r.run)}">✕</button>
+      <span class="muted small">${esc(r.run)} · ${esc(r.modified)}</span>`;
+    li.addEventListener("click", (e) => { if (!e.target.closest("a, button")) window.open(r.url, "_blank", "noopener"); });
+    $("button", li).addEventListener("click", () => remove(r));
     return li;
-  }));
+  }
+
+  async function remove(r) {
+    if (!window.confirm(`Delete this report from disk?\n\n${r.aoi}\n${r.run}\n\nThis can't be undone. Downloaded images are kept.`)) return;
+    try {
+      await api.deleteReport(r.aoi, r.run);
+      toast(`Deleted ${r.aoi}`);
+      onDeleted();
+    } catch (e) {
+      toast(e.message, true);
+    }
+    refresh();
+  }
+
+  return { refresh };
 }

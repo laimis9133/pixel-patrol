@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from pixel_patrol.analysis import airfield, buildup
-from pixel_patrol.analysis.change import CLASSIC, Sensitivity, is_valid_model, load_detector
+from pixel_patrol.analysis.change import CLASSIC, Sensitivity, load_detector, model_problem
 from pixel_patrol.data.aoi import AOI
 from pixel_patrol.data.sentinel import SentinelClient
 from pixel_patrol.data.stack import ImageStack
@@ -62,7 +62,7 @@ class BuildupRequest:
         baseline: What each month is compared with.
         scan: Sensitivity: ``"normal"``, ``"high"``, or ``"auto"`` (normal, and high if
             nothing is found).
-        model: ``"classic"`` or the path of a trained detector checkpoint.
+        model: ``"classic"``, ``"learned"`` (the bundled model) or the path of a checkpoint.
     """
 
     aoi: AOI
@@ -81,8 +81,9 @@ class BuildupRequest:
             raise ValueError("Pick at least two months: the first month is the baseline")
         if buildup.data_start(months, self.baseline) < FIRST_DATA_DATE:
             raise ValueError(f"Sentinel data starts in {FIRST_DATA_DATE:%B %Y}")
-        if not is_valid_model(self.model):
-            raise ValueError(f"Unknown model and no such checkpoint file: {self.model}")
+        problem = model_problem(self.model)
+        if problem is not None:
+            raise ValueError(problem)
 
     @property
     def months(self) -> list[TimeWindow]:
@@ -167,6 +168,7 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
         f"{months[0].start:%B %Y} – {months[-1].start:%B %Y}, each month vs. "
         f"{buildup_report.compared_with(result)}"
         + (" (high-sensitivity rescan)" if result.verdict.low_confidence else "")
+        + f" · detector: {detector.name}"
     )
     report = buildup_report.write_report(
         out_dir, f"Build-up check: {aoi.name}", subtitle, result, figures, inputs

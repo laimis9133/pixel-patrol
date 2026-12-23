@@ -92,7 +92,7 @@ def test_readme_detector_example(monkeypatch):
 
     monkeypatch.setitem(change.DETECTORS, "vh-only", VhOnlyDetector)
     detector = load_detector("vh-only")
-    assert change.is_valid_model("vh-only")
+    assert change.model_problem("vh-only") is None
     effects = [(lambda day: 9.0 if day >= date(2021, 3, 1) else 0.0, slice(30, 40), slice(30, 40))]
     s1 = radar_stack(every(3, date(2021, 1, 1), 60), effects=effects)
     months = month_windows(date(2021, 1, 1), date(2021, 6, 30))

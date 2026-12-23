@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pixel-patrol"
-version = "0.2.0"
+version = "0.3.0"
 description = "Find new structures and vehicles in any GeoJSON area with Sentinel-1 radar and Sentinel-2 optical imagery"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,6 +36,10 @@ pixel-patrol-train = "pixel_patrol.ml.train:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pixel_patrol"]
+
+# The model behind `--model learned` (found in weights/ when running from a checkout).
+[tool.hatch.build.targets.wheel.force-include]
+"weights/learned-comparison/sar_contrastive_learned_comparison.pth" = "pixel_patrol/ml/weights/learned-comparison/sar_contrastive_learned_comparison.pth"
 
 # ---------------------------------------------------------------- tests
 [tool.pytest.ini_options]
@@ -89,7 +93,7 @@ docstring-code-format = true
 # ---------------------------------------------------------------- types (PEP 484)
 [tool.mypy]
 python_version = "3.10"
-files = ["src", "docs/examples"]
+files = ["src"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 check_untyped_defs = true

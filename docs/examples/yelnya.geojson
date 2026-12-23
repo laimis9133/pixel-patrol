@@ -1,0 +1,23 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "yelnya"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [33.1416, 54.5948],
+            [33.1832, 54.5948],
+            [33.1832, 54.6182],
+            [33.1416, 54.6182],
+            [33.1416, 54.5948]
+          ]
+        ]
+      }
+    }
+  ]
+}

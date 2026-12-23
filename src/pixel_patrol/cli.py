@@ -5,9 +5,9 @@ Examples::
     # Month by month: did new structures or vehicles appear? (Sentinel-1 + Sentinel-2)
     pixel-patrol area.geojson --start 2021-01 --end 2022-02
 
-    # Same, more sensitive, with a trained contrastive model
+    # Same, more sensitive, with the trained model that ships with pixel-patrol
     pixel-patrol area.geojson --start 2021-01 --end 2022-02 --sensitivity high \
-        --model weights/sar_contrastive.pt
+        --model learned
 
     # Aircraft on an airfield, compared with the same period a year earlier
     pixel-patrol airfield.geojson --start 2024-09-01 --end 2024-11-30 \
@@ -84,8 +84,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         default=CLASSIC,
-        help="change detector: 'classic' (default, no training needed) or the path of a "
-        "checkpoint from pixel-patrol-train",
+        help="change detector: 'classic' (default), 'learned' (the trained model that ships "
+        "with pixel-patrol, needs the ml extra) or the path of a checkpoint from "
+        "pixel-patrol-train",
     )
     parser.add_argument(
         "--baseline",

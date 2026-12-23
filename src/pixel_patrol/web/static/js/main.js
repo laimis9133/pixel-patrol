@@ -6,7 +6,7 @@ import { api } from "./api.js";
 import { parseIso } from "./dates.js";
 import { initForm } from "./form.js";
 import { areaKm2, initMap } from "./map.js";
-import { initRuns, loadReports } from "./runs.js";
+import { initReports, initRuns } from "./runs.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -50,7 +50,7 @@ async function main() {
     }
     for (const p of $$(".panel")) p.hidden = p.id !== `panel-${name}`;
     if (name === "runs") runs.refresh();
-    if (name === "reports") loadReports().catch((e) => toast(e.message, true));
+    if (name === "reports") reports.refresh();
   }
   for (const t of $$(".tab")) t.addEventListener("click", () => showTab(t.dataset.tab));
 
@@ -173,6 +173,7 @@ async function main() {
       showTab("new");
     },
   });
+  const reports = initReports({ toast, onDeleted: () => runs.refresh() });
   runs.refresh();
 
   // ---------------------------------------------------------------- QA hooks
