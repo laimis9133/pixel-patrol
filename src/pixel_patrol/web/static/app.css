@@ -63,6 +63,7 @@ a { color: var(--accent); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 12px; margin-bottom: 12px; }
 .card h2 { font-size: 14px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+.card h3 { font-size: 12px; font-weight: 600; margin: 12px 0 6px; color: var(--muted); }
 .step { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
   background: var(--card-2); border: 1px solid var(--line); font-size: 11px; color: var(--accent); }
 
@@ -93,6 +94,7 @@ input[aria-invalid="true"] { border-color: var(--err); }
 .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .segmented button { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card-2);
   cursor: pointer; text-align: left; }
+.segmented button:disabled { opacity: .45; cursor: not-allowed; }
 .segmented button[aria-checked="true"] { border-color: var(--accent); color: var(--accent); background: #1d2533; }
 
 .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
@@ -125,6 +127,8 @@ input[aria-invalid="true"] { border-color: var(--err); }
   padding: 10px; margin-bottom: 8px; cursor: pointer; display: grid; gap: 2px;
 }
 .job-list li:hover, .job-list li.selected { border-color: var(--accent); }
+.report-list li { grid-template-columns: minmax(0, 1fr) auto; overflow-wrap: anywhere; }
+.report-list .small { grid-column: 1 / -1; }
 .job-title { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
 .status { font-size: 11px; font-weight: 600; text-transform: uppercase; padding: 1px 6px; border-radius: 4px;
   background: var(--card-2); color: var(--muted); }

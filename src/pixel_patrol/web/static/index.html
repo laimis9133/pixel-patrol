@@ -54,6 +54,11 @@
         <h2><span class="step">2</span> Analysis</h2>
         <div class="segmented" id="modes" data-testid="modes" role="radiogroup"></div>
         <p class="muted small" id="mode-help" data-testid="mode-help"></p>
+        <div class="mode-form" data-mode="buildup" data-testid="form-detector">
+          <h3 id="detectors-label">Detector</h3>
+          <div class="segmented" id="detectors" data-testid="detectors" role="radiogroup" aria-labelledby="detectors-label"></div>
+          <p class="muted small" id="detector-help" data-testid="detector-help"></p>
+        </div>
       </div>
 
       <div class="card">
@@ -130,6 +135,7 @@
     <!-- ============================================================ reports -->
     <section class="panel" id="panel-reports" data-testid="panel-reports" hidden>
       <p class="muted small">All reports in the output directory, including CLI runs.</p>
+      <p class="muted small" id="reports-empty" data-testid="reports-empty" hidden>No reports yet.</p>
       <ul class="report-list" id="report-list" data-testid="report-list"></ul>
     </section>
   </aside>

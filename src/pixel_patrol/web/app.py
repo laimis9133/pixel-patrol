@@ -6,11 +6,13 @@ API:
 * ``POST /api/plan``: validate a request and describe what would run.
 * ``POST /api/jobs``, ``GET /api/jobs``, ``GET /api/jobs/{id}``, ``DELETE /api/jobs/{id}``.
 * ``GET /api/reports``: every ``report.html`` in the output directory.
+* ``DELETE /api/reports/{aoi}/{run}``: delete the files of one report.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
@@ -23,6 +25,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from pixel_patrol import __version__
+from pixel_patrol.analysis.change import CLASSIC, LEARNED, model_problem
 from pixel_patrol.data.aoi import load_aoi
 from pixel_patrol.pipeline import FIRST_DATA_DATE
 from pixel_patrol.settings import Settings
@@ -43,6 +46,19 @@ MODES = [
         "label": "Object patrol",
         "help": "Aircraft-sized objects on airfield hard surfaces, optionally compared with "
         "a reference period.",
+    },
+]
+DETECTORS = [
+    {
+        "id": CLASSIC,
+        "label": "Classic",
+        "help": "Pure math: the filtered difference in radar backscatter. Fast, no training.",
+    },
+    {
+        "id": LEARNED,
+        "label": "Model",
+        "help": "A small neural network trained on radar images. It found more construction with "
+        "fewer false flags than Classic in tests, but runs slower.",
     },
 ]
 
@@ -142,6 +158,9 @@ class _Api:
         app.add_api_route("/api/jobs/{job_id}", self.get_job, methods=["GET"])
         app.add_api_route("/api/jobs/{job_id}", self.cancel_job, methods=["DELETE"])
         app.add_api_route("/api/reports", self.reports, methods=["GET"])
+        app.add_api_route(
+            "/api/reports/{aoi}/{run}", self.delete_report, methods=["DELETE"], status_code=204
+        )
 
     def health(self) -> dict[str, str]:
         """Liveness check."""
@@ -157,6 +176,9 @@ class _Api:
             "min_date": str(FIRST_DATA_DATE),
             "max_area_km2": self.context.max_area_km2,
             "modes": MODES,
+            "detectors": [
+                {**detector, "problem": model_problem(detector["id"])} for detector in DETECTORS
+            ],
         }
 
     def plan(self, request: schemas.JobRequest) -> dict[str, Any]:
@@ -209,9 +231,7 @@ class _Api:
     def reports(self) -> list[dict[str, str]]:
         """Every report.html below the output directory, including CLI runs."""
         output_dir = self.context.output_dir
-        files = sorted(
-            output_dir.glob("*/*/report.html"), key=lambda path: path.stat().st_mtime, reverse=True
-        )
+        files = self._report_files()
         return [
             {
                 "aoi": path.parent.parent.name,
@@ -221,6 +241,32 @@ class _Api:
             }
             for path in files
         ]
+
+    def delete_report(self, aoi: str, run: str) -> None:
+        """Delete the run directory of a report. Cached downloads of the area are kept."""
+        # Only directories that the list shows can be deleted, whatever the URL says.
+        report = next(
+            (
+                p
+                for p in self._report_files()
+                if (p.parent.parent.name, p.parent.name) == (aoi, run)
+            ),
+            None,
+        )
+        if report is None:
+            raise HTTPException(404, "No such report")
+        if self.jobs.is_running_on(aoi):
+            raise HTTPException(409, "An analysis of this area is running; try again later")
+        try:
+            shutil.rmtree(report.parent)
+        except OSError as error:
+            raise HTTPException(500, f"Could not delete the report: {error}") from error
+        self.jobs.forget_report(str(report.relative_to(self.context.output_dir)))
+
+    def _report_files(self) -> list[Path]:
+        """Every ``<aoi>/<run>/report.html``, newest first."""
+        files = self.context.output_dir.glob("*/*/report.html")
+        return sorted(files, key=lambda path: path.stat().st_mtime, reverse=True)
 
 
 def _add_static_routes(app: FastAPI, output_dir: Path) -> None:

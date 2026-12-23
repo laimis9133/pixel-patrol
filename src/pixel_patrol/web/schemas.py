@@ -18,6 +18,7 @@ from dateutil.relativedelta import relativedelta
 from pydantic import BaseModel, Field, field_validator, model_validator
 from shapely.geometry.base import BaseGeometry
 
+from pixel_patrol.analysis.change import CLASSIC
 from pixel_patrol.data.aoi import AOI
 from pixel_patrol.data.timeline import TimeWindow, month_windows, parse_date
 from pixel_patrol.pipeline import FIRST_DATA_DATE, AirfieldRequest, BuildupRequest
@@ -116,6 +117,7 @@ class BuildupParams(BaseModel):
     to_month: str
     baseline: Literal["previous_month", "first_month", "previous_year"] = "previous_month"
     fallback: bool = True  # nothing found: rescan with high sensitivity
+    model: Literal["classic", "learned"] = "classic"  # never a path: requests are untrusted
 
     @field_validator("from_month", "to_month")
     @classmethod
@@ -194,6 +196,7 @@ def job_spec(params: PatrolParams | BuildupParams) -> JobSpec:
             "end": params.to_month,
             "baseline": params.baseline,
             "scan": "auto" if params.fallback else "normal",
+            "model": params.model,
         }
     reference = params.reference.window(params.period)
     return "airfield", {
@@ -214,6 +217,7 @@ def to_pipeline_request(
             parse_date(options["end"], period_end=True),
             baseline=options["baseline"],
             scan=options["scan"],
+            model=options.get("model", CLASSIC),  # jobs saved before 0.3.0 have no model
         )
     if analysis == "airfield":
         period = TimeWindow(parse_date(options["start"]), parse_date(options["end"]))
@@ -252,6 +256,8 @@ def describe(analysis: str, options: dict[str, Any]) -> list[str]:
         f"Downloads {download_from:%Y-%m} → {options['end']}, with 300 m of surroundings "
         "for context",
     ]
+    classic = options.get("model", CLASSIC) == CLASSIC
+    lines.append(f"Detector: {'classic (radar difference)' if classic else 'trained model'}")
     if options["scan"] == "auto":
         cumulative = " (also cumulative)" if baseline == "previous_month" else ""
         lines.append(f"If nothing is found: rescan with high sensitivity{cumulative}")

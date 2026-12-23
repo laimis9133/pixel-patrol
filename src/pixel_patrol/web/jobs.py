@@ -153,6 +153,19 @@ class JobManager:
         """A job by id."""
         return self.jobs.get(job_id)
 
+    def is_running_on(self, aoi_name: str) -> bool:
+        """Whether the current job writes to the outputs of this AOI."""
+        with self.lock:
+            return self.current is not None and self.current.aoi_name == aoi_name
+
+    def forget_report(self, report_path: str) -> None:
+        """Remove the link to a deleted report from the jobs that made it."""
+        with self.lock:
+            for job in self.jobs.values():
+                if job.report_path == report_path:
+                    job.report_path = None
+                    self._save(job)
+
     def cancel(self, job_id: str) -> bool:
         """Cancel a queued job. A running openEO download cannot be interrupted."""
         with self.lock:

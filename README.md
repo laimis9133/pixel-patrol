@@ -17,9 +17,17 @@ pixel-patrol examples/aoi.geojson --start 2024-01 --end 2024-06
 
 ## Example: Yelnya, winter 2021–2022
 
-This example shows what pixel-patrol found in a 3 x 3 km area south of Yelnya, in the
+This example shows what pixel-patrol found in a 2.7 x 2.6 km area south of Yelnya, in the
 Smolensk region of Russia. The analysis compares every month from January 2021 to
-February 2022 with the same month a year earlier (`--baseline previous_year`). Its verdict:
+February 2022 with the same month a year earlier. To run it yourself, use the included area,
+[`docs/examples/yelnya.geojson`](docs/examples/yelnya.geojson):
+
+```bash
+pixel-patrol docs/examples/yelnya.geojson --start 2021-01 --end 2022-02 \
+    --baseline previous_year --open
+```
+
+The verdict:
 
 > **BUILD-UP DETECTED:** November 2021 – February 2022, peak 16.8 ha of new
 > metal/structure-like radar returns in January 2022.
@@ -51,8 +59,11 @@ to 16.8 ha in January 2022.
 16.8 ha by January 2022.](docs/images/yelna_chart.png)
 
 pixel-patrol shows *where* new metal objects or structures appeared and *when*. At 10 m per
-pixel, it can't identify or count individual vehicles. To recreate these figures from cached
-downloads, run `python docs/examples/yelna_figures.py`.
+pixel, it can't identify or count individual vehicles.
+
+These results come from the default detector, `classic`. The trained model that ships with
+pixel-patrol (`--model learned`) finds the same build-up from October 2021, with a peak of
+22.3 ha. For a comparison, see the [model's README](weights/learned-comparison/README.md).
 
 ## Contents
 
@@ -178,7 +189,7 @@ Downloads are cached in `outputs/AOI_NAME/raw/`.
 | `--start`, `--end` | `YYYY-MM` or `YYYY-MM-DD` | Required. The period to analyze. A month means its first day for `--start` and its last day for `--end`. Data is available from July 2015. |
 | `--analysis` | `buildup` (default), `airfield` | `buildup` looks for new structures and vehicles month by month. `airfield` looks for aircraft-sized objects on runways and aprons. |
 | `--sensitivity` | `auto` (default), `normal`, `high` | `high` finds weaker and smaller changes but raises more false alarms. `auto` scans at `normal` sensitivity first and scans again at `high` if it finds nothing. |
-| `--model` | `classic` (default), a checkpoint file | The change detector. `classic` needs no training. To use a trained model, pass the path of its checkpoint. See [Add a model](#add-a-model). |
+| `--model` | `classic` (default), `learned`, a checkpoint file | The change detector. `classic` is pure math. `learned` is the [trained model](weights/learned-comparison/README.md) that ships with pixel-patrol; it needs `pip install -e ".[ml]"`. To use your own model, pass the path of its checkpoint. See [Add a model](#add-a-model). |
 | `--baseline` | See the description | What to compare each month with. For `buildup`: `previous_month` (default), `first_month` (cumulative change), or `previous_year` (same month a year earlier, which cancels seasonal effects). For `airfield`: `none` (default) or `previous_year`. |
 | `--output` | A directory | Where to save results and downloads. The default is `outputs`. |
 | `--credentials` | A file | An openEO client-credentials file. |
@@ -190,6 +201,9 @@ Examples:
 ```bash
 # Compare each month with the same month a year earlier
 pixel-patrol site.geojson --start 2021-01 --end 2022-02 --baseline previous_year
+
+# Use the trained model instead of the classic detector
+pixel-patrol site.geojson --start 2021-01 --end 2022-02 --model learned
 
 # Look for weak changes only, without the automatic rescan
 pixel-patrol site.geojson --start 2021-01 --end 2022-02 --sensitivity high
@@ -212,6 +226,8 @@ reports, so you don't need to write GeoJSON files or remember options.
    pip install -e ".[web]"
    ```
 
+   To also use the trained model in the web interface, install `".[web,ml]"` instead.
+
 1. Start the server:
 
    ```bash
@@ -225,13 +241,15 @@ reports, so you don't need to write GeoJSON files or remember options.
 1. In the **New analysis** tab, follow the numbered steps:
 
    1. **Area**: Draw a rectangle or polygon, upload a GeoJSON file, or go to coordinates.
-   1. **Analysis**: Choose **Build-up check** or **Object patrol** (airfields).
+   1. **Analysis**: Choose **Build-up check** or **Object patrol** (airfields). For a build-up
+      check, also choose the detector: **Classic** or **Model**.
    1. **Dates**: Choose a preset or pick the months.
    1. **Run**: Review the plan, then click **Run analysis**.
 
 1. Follow the job in the **Runs** tab, and open the report when the job finishes. The
    **Reports** tab lists all reports in the output directory, including those from
-   command-line runs.
+   command-line runs. To delete a report from disk, click its **✕** button. Downloaded images
+   are kept.
 
 Jobs run one at a time, because openEO limits the number of requests for each account.
 
@@ -396,18 +414,21 @@ A `ChangeMap` contains four arrays with the shape of the image:
 - `vv_db` and `vh_db`: the change of backscatter in dB. The report uses these values, and
   pixel-patrol uses `vh_db` to decide whether a zone is active.
 
-pixel-patrol includes two detectors:
+pixel-patrol includes the following detectors:
 
 | `--model` | Detector | How it scores change |
 |---|---|---|
 | `classic` | `RadarDifferenceDetector` | The filtered difference of the median backscatter in dB. It needs no training. |
-| A checkpoint file | `ContrastiveDetector` | The distance between the embeddings that a trained neural network computes for each period. |
+| `learned` | `ContrastiveDetector` | The score of a trained neural network that compares both periods. It uses the checkpoint in [`weights/learned-comparison/`](weights/learned-comparison/README.md). |
+| A checkpoint file | `ContrastiveDetector` | The same, with a model that you trained. |
 
 ### Train and use the contrastive model
 
 The included model is a small neural network, the *SAR encoder*, that pixel-patrol trains
-with *contrastive learning* on radar images. You don't need labeled data: pixel-patrol
-trains on the radar data that earlier runs downloaded.
+with *contrastive learning* on radar images. To use the trained model that ships with
+pixel-patrol, install the machine learning dependencies and pass `--model learned`. The rest of
+this section shows how to train your own. You don't need labeled data: pixel-patrol trains on
+the radar data that earlier runs downloaded.
 
 #### Before you begin
 
@@ -609,8 +630,9 @@ checkpoint, and call it from `load_detector` in `analysis/change.py`.
 | `src/pixel_patrol/ml/` | The contrastive SAR encoder and the `pixel-patrol-train` command. |
 | `src/pixel_patrol/report/` | Figures, the location map, and the HTML reports. |
 | `src/pixel_patrol/web/` | The web interface and its API (`pixel-patrol-web`). |
+| `weights/learned-comparison/` | The trained model behind `--model learned`. Git ignores everything else in `weights/`. |
 | `tests/` | Tests on synthetic data, including complete runs with a simulated download. |
-| `docs/` | Design notes, the README images, and the script that makes them (`docs/examples/`). |
+| `docs/` | Design notes, the README images, and the area of the Yelnya example (`docs/examples/`). |
 
 ### Environment variables
 

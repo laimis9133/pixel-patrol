@@ -10,8 +10,8 @@ Two detectors are available:
 
 * :class:`RadarDifferenceDetector` ("classic"): the difference of median backscatter in dB,
   with large-scale effects (soil moisture, snow, fields) filtered out. No training needed.
-* :class:`pixel_patrol.ml.contrastive.ContrastiveDetector`: distance between embeddings
-  of a SAR encoder trained with contrastive learning (needs a checkpoint).
+* :class:`pixel_patrol.ml.contrastive.ContrastiveDetector`: a small neural network trained
+  with contrastive learning. pixel-patrol ships with a trained checkpoint ("learned").
 
 To add another detector, implement the :class:`ChangeDetector` protocol and register it in
 :data:`DETECTORS` (or, for trained weights, load it in :func:`load_detector`).
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -32,6 +33,7 @@ from pixel_patrol.data.stack import ImageStack
 
 Sensitivity = Literal["normal", "high"]
 CLASSIC = "classic"
+LEARNED = "learned"
 
 
 @dataclass(frozen=True)
@@ -229,26 +231,56 @@ def noise_floor_ha(
 DETECTORS: dict[str, Callable[[], ChangeDetector]] = {CLASSIC: RadarDifferenceDetector}
 
 
-def is_valid_model(spec: str) -> bool:
-    """Whether ``spec`` names a registered detector or an existing checkpoint file."""
-    return spec in DETECTORS or Path(spec).is_file()
+# Trained checkpoints that ship with pixel-patrol, by command-line name.
+BUNDLED_CHECKPOINTS = {
+    LEARNED: Path("learned-comparison/sar_contrastive_learned_comparison.pth"),
+}
+_PACKAGE_DIR = Path(__file__).resolve().parent.parent
+# Inside an installed wheel, or in the repository when running from a checkout.
+WEIGHTS_DIRS = (_PACKAGE_DIR / "ml" / "weights", _PACKAGE_DIR.parent.parent / "weights")
+
+
+def checkpoint_path(spec: str) -> Path | None:
+    """The checkpoint file that ``spec`` stands for: a bundled model's name or a path.
+
+    Returns None if there is no such file.
+    """
+    if spec in BUNDLED_CHECKPOINTS:
+        candidates = [directory / BUNDLED_CHECKPOINTS[spec] for directory in WEIGHTS_DIRS]
+    else:
+        candidates = [Path(spec)]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def model_problem(spec: str) -> str | None:
+    """Why the model ``spec`` can't be used, or None if it can."""
+    if spec in DETECTORS:
+        return None
+    if checkpoint_path(spec) is None:
+        known = ", ".join([*DETECTORS, *BUNDLED_CHECKPOINTS])
+        return f"Unknown model or no such checkpoint file: {spec} (built in: {known})"
+    if find_spec("torch") is None:
+        return "Trained models need PyTorch. Install it with: pip install -e '.[ml]'"
+    return None
 
 
 def load_detector(spec: str = CLASSIC) -> ChangeDetector:
     """Create a detector from its command-line name.
 
     Args:
-        spec: A name from :data:`DETECTORS` (for example ``"classic"``), or the path of a
-            checkpoint written by ``pixel-patrol-train`` for the contrastive detector.
+        spec: A name from :data:`DETECTORS` (for example ``"classic"``) or
+            :data:`BUNDLED_CHECKPOINTS` (``"learned"``), or the path of a checkpoint written
+            by ``pixel-patrol-train``.
 
     Raises:
-        ValueError: If ``spec`` is neither a registered name nor an existing file.
+        ValueError: If there is no such model, or PyTorch is missing.
     """
     if spec in DETECTORS:
         return DETECTORS[spec]()
-    if not Path(spec).is_file():
-        known = ", ".join(DETECTORS)
-        raise ValueError(f"Unknown model {spec!r}: use {known} or the path of a checkpoint")
+    checkpoint = checkpoint_path(spec)
+    problem = model_problem(spec)
+    if checkpoint is None or problem is not None:
+        raise ValueError(problem)
     from pixel_patrol.ml.contrastive import ContrastiveDetector  # needs the ml extra (torch)
 
-    return ContrastiveDetector.load(Path(spec))
+    return ContrastiveDetector.load(checkpoint)

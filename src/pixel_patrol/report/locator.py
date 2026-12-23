@@ -1,7 +1,8 @@
 """Locator map: where on Earth is the AOI?
 
 Two panels: a continent view with a box around the regional view, and the regional view
-with nearby cities. Uses the bundled Natural Earth data, so it works offline.
+with nearby cities. A targeting reticle marks the AOI. Uses the bundled Natural Earth data,
+so it works offline.
 """
 
 from __future__ import annotations
@@ -15,18 +16,29 @@ from pathlib import Path
 from matplotlib.axes import Axes
 from matplotlib.collections import PolyCollection
 from matplotlib.figure import Figure
-from matplotlib.patches import Rectangle
+from matplotlib.path import Path as MarkerPath
+from matplotlib.patheffects import withStroke
 from shapely.geometry import Point, box, shape
 from shapely.geometry.base import BaseGeometry
 
-from pixel_patrol.report.style import MUTED, TEXT, no_ticks, to_png
+from pixel_patrol.report.style import no_ticks, to_png
 
 BASEMAP_DIR = Path(__file__).resolve().parent.parent / "data" / "basemap"
 EARTH_RADIUS_KM = 6371.0
 # Half width and half height of the two panels, in degrees.
 CONTINENT_SPAN = (40.0, 22.0)
 REGION_SPAN = (6.0, 3.5)
+# Dark tactical palette: one accent colour, everything else stays in the background.
+SEA, LAND, HOME_LAND = "#090d11", "#151b21", "#1f282f"
+BORDER, HOME_BORDER, GRATICULE = "#36424b", "#6a7a84", "#1c262e"
+LABEL, COUNTRY_LABEL, ACCENT = "#a9b6bd", "#6f7f89", "#f0b23e"
+MONOSPACE = "DejaVu Sans Mono"  # ships with matplotlib
+RETICLE_PT = 40
 COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+
+Corner = tuple[float, float]
+DIRECTIONS: tuple[Corner, ...] = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
 @dataclass(frozen=True)
@@ -107,26 +119,24 @@ def figure_locator(bounds: tuple[float, float, float, float]) -> bytes:
     centre = Point(lon, lat)
     home = next((c for c in countries if c.geometry.contains(centre)), None)
 
-    figure = Figure(figsize=(13, 5.2))
+    figure = Figure(figsize=(10.5, 5.4))
     continent, region = figure.subplots(1, 2)
     _draw_panel(continent, lon, lat, CONTINENT_SPAN, home, detailed=False)
-    continent.add_patch(
-        Rectangle(
-            (lon - REGION_SPAN[0], lat - REGION_SPAN[1]),
-            2 * REGION_SPAN[0],
-            2 * REGION_SPAN[1],
-            fill=False,
-            ec="#ffcc00",
-            lw=1.2,
-            zorder=4,
-        )
-    )
     _draw_panel(region, lon, lat, REGION_SPAN, home, detailed=True)
+    # The box on the left is what the right panel shows.
+    _draw_corners(continent, lon, lat, REGION_SPAN)
+    _draw_reticle(region, lon, lat)
 
-    where = f"{lat:.4f}N {lon:.4f}E" + (f", {home.name}" if home else "")
-    figure.suptitle(f"Location: {where}  ({_nearby_text(lon, lat, places)})", fontsize=12)
-    figure.tight_layout()
+    where = _coordinates_text(lon, lat) + (f"  {home.name.upper()}" if home else "")
+    figure.suptitle(where, fontsize=13, color=ACCENT, family=MONOSPACE, fontweight="bold", y=0.99)
+    figure.text(0.5, 0.905, _nearby_text(lon, lat, places), ha="center", fontsize=9.5, color=LABEL)
+    figure.tight_layout(rect=(0, 0, 1, 0.93))
     return to_png(figure)
+
+
+def _coordinates_text(lon: float, lat: float) -> str:
+    """E.g. "54.6065°N 33.1624°E"."""
+    return f"{abs(lat):.4f}°{'N' if lat >= 0 else 'S'} {abs(lon):.4f}°{'E' if lon >= 0 else 'W'}"
 
 
 def _nearby_text(lon: float, lat: float, places: tuple[Place, ...]) -> str:
@@ -197,19 +207,25 @@ def _draw_panel(
     x0, x1 = lon - dx, lon + dx
     y0, y1 = max(lat - dy, -85.0), min(lat + dy, 85.0)
     view = box(x0, y0, x1, y1)
-    axes.set_facecolor("#0d2235")  # sea
+    axes.set_facecolor(SEA)
+    _draw_graticule(axes, (x0, x1), (y0, y1), spacing=2 if detailed else 10)
 
     visible = [c for c in load_countries() if c.geometry.intersects(view)]
-    _draw_outlines(
-        axes, [c.geometry for c in visible], "#2b313c", "#6b7280", 0.8 if detailed else 0.5
-    )
+    _draw_outlines(axes, [c.geometry for c in visible], LAND, BORDER, 0.8 if detailed else 0.5)
     if home is not None:
-        _draw_outlines(axes, [home.geometry], "#3a4252", "#9aa0a6", 1.0)
+        _draw_outlines(axes, [home.geometry], HOME_LAND, HOME_BORDER, 1.0)
 
     # Labels keep away from the frame so they are not cut off.
     label_area = (x0 + 0.2 * dx, x1 - 0.2 * dx, y0 + 0.05 * dy, y1 - 0.08 * dy)
-    placer = _LabelPlacer((x0, x1), char_width=0.027 * dx, line_height=0.075 * dy)
-    _draw_places(axes, placer, lon, lat, span, label_area, detailed)
+    placer = _LabelPlacer((x0, x1), char_width=0.034 * dx, line_height=0.075 * dy)
+    # Keep the marker in the middle clear of labels.
+    keep_out = (
+        (0.11 * dx, 0.15 * dy) if detailed else (1.05 * REGION_SPAN[0], 1.05 * REGION_SPAN[1])
+    )
+    placer.placed.append(
+        (lon - keep_out[0], lon + keep_out[0], lat - keep_out[1], lat + keep_out[1])
+    )
+    _draw_places(axes, placer, lon, span, label_area, detailed)
     for country in sorted(visible, key=lambda c: c.rank):
         in_area = (
             label_area[0] < country.label_lon < label_area[1]
@@ -226,21 +242,81 @@ def _draw_panel(
                 country.label_lat,
                 country.name,
                 fontsize=9 if detailed else 8,
-                color="#c9ccd1",
+                color=COUNTRY_LABEL,
                 ha="center",
                 va="center",
-                alpha=0.85,
-                style="italic",
                 clip_on=True,
             )
 
-    axes.plot(lon, lat, marker="*", ms=14, color="#ff3b30", mec="white", mew=0.8, zorder=5)
     axes.set_xlim(x0, x1)
     axes.set_ylim(y0, y1)
     axes.set_aspect(1 / math.cos(math.radians(lat)))
     no_ticks(axes)
     width_km = 2 * dx * 111.32 * math.cos(math.radians(lat))
-    axes.set_title(f"~{width_km:,.0f} km across", fontsize=10, color=MUTED)
+    for spine in axes.spines.values():
+        spine.set_color(BORDER)
+    axes.set_xlabel(
+        f"{width_km:,.0f} KM ACROSS", fontsize=8, color=COUNTRY_LABEL, family=MONOSPACE, loc="left"
+    )
+
+
+def _draw_graticule(
+    axes: Axes, x_range: tuple[float, float], y_range: tuple[float, float], spacing: int
+) -> None:
+    """Faint lines of longitude and latitude every ``spacing`` degrees."""
+    for low, high, draw in ((*x_range, axes.axvline), (*y_range, axes.axhline)):
+        for degree in range(math.ceil(low / spacing) * spacing, math.floor(high) + 1, spacing):
+            draw(degree, color=GRATICULE, lw=0.6, zorder=1.5)
+
+
+def _corner_brackets(half_width: float, half_height: float, arm: float) -> list[list[Corner]]:
+    """Four L-shaped corners of a box around (0, 0); arms are a share of the half sides."""
+    return [
+        [
+            (sx * half_width * (1 - arm), sy * half_height),
+            (sx * half_width, sy * half_height),
+            (sx * half_width, sy * half_height * (1 - arm)),
+        ]
+        for sx in (-1, 1)
+        for sy in (-1, 1)
+    ]
+
+
+def _draw_corners(axes: Axes, lon: float, lat: float, half_size: tuple[float, float]) -> None:
+    """A box in map coordinates of which only the corners are drawn, with a dot inside."""
+    for line in _corner_brackets(*half_size, arm=0.45):
+        axes.plot(
+            [lon + x for x, _ in line], [lat + y for _, y in line], color=ACCENT, lw=1.6, zorder=5
+        )
+    axes.plot(lon, lat, "o", ms=3, color=ACCENT, zorder=5)
+
+
+def reticle_marker() -> MarkerPath:
+    """Target lock as a matplotlib marker: corner brackets, and a cross open in the middle."""
+    lines = _corner_brackets(1.0, 1.0, arm=0.45)
+    lines += [[(0.3 * x, 0.3 * y), (0.72 * x, 0.72 * y)] for x, y in DIRECTIONS]
+    vertices, codes = [], []
+    for line in lines:
+        vertices += line
+        codes += [MarkerPath.MOVETO] + [MarkerPath.LINETO] * (len(line) - 1)
+    return MarkerPath(vertices, codes)
+
+
+def _draw_reticle(axes: Axes, lon: float, lat: float) -> None:
+    """Mark the AOI, at the same size whatever the scale of the map."""
+    halo = [withStroke(linewidth=4, foreground=SEA)]
+    axes.plot(
+        lon,
+        lat,
+        marker=reticle_marker(),
+        ms=RETICLE_PT,
+        mfc="none",
+        mec=ACCENT,
+        mew=1.8,
+        path_effects=halo,
+        zorder=6,
+    )
+    axes.plot(lon, lat, "o", ms=3.5, color=ACCENT, path_effects=halo, zorder=6)
 
 
 def _draw_outlines(
@@ -257,13 +333,12 @@ def _draw_places(
     axes: Axes,
     placer: _LabelPlacer,
     lon: float,
-    lat: float,
     span: tuple[float, float],
     label_area: tuple[float, float, float, float],
     detailed: bool,
 ) -> None:
     """Cities: a few big ones on the continent view, more when zoomed in."""
-    dx, dy = span
+    dx = span[0]
     x0, x1 = lon - dx, lon + dx
     in_view = [
         p
@@ -279,12 +354,11 @@ def _draw_places(
             if (p.capital and p.population >= 2_000_000) or p.population >= 8_000_000
         ]
     for place in sorted(chosen, key=lambda p: -p.population):
-        near_star = lon - 0.35 * dx < place.lon < lon and abs(place.lat - lat) < 0.1 * dy
-        prefer_left = place.lon > x1 - 0.4 * dx or near_star
+        prefer_left = place.lon > x1 - 0.4 * dx
         left = placer.place_beside(place, prefer_left)
         if left is None:
             continue
-        axes.plot(place.lon, place.lat, "o", ms=4 if detailed else 3, color=TEXT, zorder=3)
+        axes.plot(place.lon, place.lat, "s", ms=3 if detailed else 2.5, color=LABEL, zorder=3)
         axes.text(
             place.lon,
             place.lat,
@@ -292,7 +366,7 @@ def _draw_places(
             ha="right" if left else "left",
             va="bottom",
             fontsize=8.5 if detailed else 7.5,
-            color=TEXT,
+            color=LABEL,
             zorder=3,
             clip_on=True,
         )

@@ -150,3 +150,58 @@ def test_pipeline_runner_builds_requests(monkeypatch, tmp_path, settings):
     assert isinstance(request, BuildupRequest)
     assert (str(request.start), str(request.end)) == ("2021-01-01", "2021-06-30")
     assert (request.baseline, request.scan) == ("first_month", "normal")
+
+
+def test_delete_report_keeps_downloads_and_unlinks_the_job(client, settings):
+    r = client.post("/api/jobs", json={"aoi": SQUARE, "name": "gone", "params": BUILDUP})
+    job = wait_for(client, r.json()["id"])
+    raw = settings.output_dir / job["aoi_name"] / "raw"
+    raw.mkdir()
+    (raw / "download.nc").write_text("data")
+    report = client.get("/api/reports").json()[0]
+    url = f"/api/reports/{report['aoi']}/{report['run']}"
+    assert client.delete(url).status_code == 204
+    assert client.get("/api/reports").json() == []
+    assert client.get(job["report_url"]).status_code == 404
+    assert client.get(f"/api/jobs/{job['id']}").json()["report_url"] is None
+    assert (raw / "download.nc").exists()
+    assert client.delete(url).status_code == 404
+
+
+def test_only_listed_reports_can_be_deleted(client, settings):
+    outside = settings.output_dir.parent / "run"
+    outside.mkdir()
+    (outside / "report.html").write_text("keep")
+    for url in ("/api/reports/%2e%2e/run", "/api/reports/_web/jobs", "/api/reports/..%2f../run"):
+        assert client.delete(url).status_code in (404, 405), url
+    assert (outside / "report.html").exists()
+    assert (settings.output_dir / "_web" / "jobs").is_dir()
+
+
+def test_report_of_a_running_area_is_not_deleted(client, settings, monkeypatch):
+    run = settings.output_dir / "busy" / "buildup"
+    run.mkdir(parents=True)
+    (run / "report.html").write_text("report")
+    monkeypatch.setattr(client.app.state.jobs, "is_running_on", lambda aoi: aoi == "busy")
+    assert client.delete("/api/reports/busy/buildup").status_code == 409
+    assert run.exists()
+
+
+def test_model_option(client, monkeypatch):
+    from pixel_patrol.analysis import change
+
+    monkeypatch.setattr(change, "find_spec", lambda name: object())
+    request = {"aoi": SQUARE, "params": {**BUILDUP, "model": "learned"}}
+    plan = client.post("/api/plan", json=request).json()
+    assert plan["options"]["model"] == "learned"
+    assert any("trained model" in line for line in plan["plan"])
+
+    monkeypatch.setattr(change, "find_spec", lambda name: None)
+    r = client.post("/api/plan", json=request)
+    assert r.status_code == 422 and "PyTorch" in r.json()["detail"]
+    detectors = {d["id"]: d["problem"] for d in client.get("/api/meta").json()["detectors"]}
+    assert detectors["classic"] is None and "PyTorch" in detectors["learned"]
+
+    # Only names are accepted: a request must not make the server load an arbitrary file.
+    request["params"]["model"] = "/tmp/evil.pth"
+    assert client.post("/api/plan", json=request).status_code == 422

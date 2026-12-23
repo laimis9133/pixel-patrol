@@ -3,12 +3,14 @@
 import json
 import math
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from pixel_patrol import cli, pipeline
-from pixel_patrol.data.aoi import AOI
+from pixel_patrol.analysis import change
+from pixel_patrol.data.aoi import AOI, load_aoi
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.data.timeline import TimeWindow
 from tests.synthetic import every, optical_stack, radar_stack, step
@@ -142,6 +144,25 @@ def test_invalid_arguments_are_usage_errors(geojson, capsys, extra, message):
         cli.main([str(geojson), *extra])
     assert stop.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_bundled_model_is_found():
+    path = change.checkpoint_path(change.LEARNED)
+    assert path is not None and path.stat().st_size > 100_000
+
+
+def test_trained_model_without_pytorch_is_a_usage_error(geojson, capsys, monkeypatch):
+    monkeypatch.setattr(change, "find_spec", lambda name: None)
+    args = [str(geojson), "--start", "2021-01", "--end", "2021-06", "--model", "learned"]
+    with pytest.raises(SystemExit) as stop:
+        cli.main(args)
+    assert stop.value.code == 2
+    assert "need PyTorch" in capsys.readouterr().err
+
+
+def test_yelnya_example_is_a_small_valid_area():
+    aoi = load_aoi(Path(__file__).parents[1] / "docs" / "examples" / "yelnya.geojson")
+    assert aoi.name == "yelnya" and 6 < aoi.approx_area_km2 < 8
 
 
 def test_missing_geojson(capsys):

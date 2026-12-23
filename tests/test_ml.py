@@ -299,3 +299,10 @@ def test_wrong_checkpoint_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="not a"):
         load_checkpoint(path)
     assert replace(QUICK, device="auto").torch_device in ("cpu", "cuda")
+
+
+def test_bundled_checkpoint_loads():
+    detector = load_detector("learned")
+    assert detector.name == "model-sar_contrastive_learned_comparison"
+    assert detector.comparison is not None
+    assert 0 < detector.threshold("high") < detector.threshold("normal") < 1

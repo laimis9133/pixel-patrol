@@ -10,6 +10,8 @@ outputs/
 .env
 .pytest_cache/
 .ruff_cache/
-weights/
+# Local checkpoints stay out of git; only the model that ships with pixel-patrol is tracked.
+/weights/*
+!/weights/learned-comparison/
 test-results/
 .mypy_cache/

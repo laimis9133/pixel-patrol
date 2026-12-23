@@ -58,7 +58,13 @@ def test_buildup_spec_plan_and_pipeline_request():
     analysis, options = job_spec(params)
     assert (analysis, options) == (
         "buildup",
-        {"start": "2021-01", "end": "2022-02", "baseline": "previous_month", "scan": "auto"},
+        {
+            "start": "2021-01",
+            "end": "2022-02",
+            "baseline": "previous_month",
+            "scan": "auto",
+            "model": "classic",
+        },
     )
     plan = describe(analysis, options)
     assert plan[0].startswith("14 month(s)") and "2021-01 is the baseline" in plan[1]
@@ -66,6 +72,9 @@ def test_buildup_spec_plan_and_pipeline_request():
 
     request = to_pipeline_request(analysis, options, load_aoi(SQUARE))
     assert isinstance(request, BuildupRequest)
+    assert request.model == "classic"
+    old_job = {key: value for key, value in options.items() if key != "model"}  # before 0.3.0
+    assert to_pipeline_request(analysis, old_job, load_aoi(SQUARE)) == request
     assert request.end == date(2022, 2, 28) and len(request.months) == 14
 
     params = req(

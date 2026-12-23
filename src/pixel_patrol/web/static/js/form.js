@@ -9,6 +9,7 @@ const num = (id) => (val(id) === "" ? null : Number(val(id)));
 
 export function initForm({ meta, today, onChange }) {
   let mode = "buildup";
+  let detector = "classic";
   const changed = () => onChange();
 
   // ---------------------------------------------------------------- modes
@@ -31,6 +32,31 @@ export function initForm({ meta, today, onChange }) {
     $("#mode-help").textContent = meta.modes.find((x) => x.id === m)?.help || "";
     changed();
   }
+
+  // ---------------------------------------------------------------- detectors
+  const detectorsEl = $("#detectors");
+  for (const d of meta.detectors) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.role = "radio";
+    b.dataset.detector = d.id;
+    b.dataset.testid = `detector-${d.id}`;
+    b.textContent = d.label;
+    b.disabled = Boolean(d.problem);
+    b.title = d.problem || "";
+    b.addEventListener("click", () => { setDetector(d.id); changed(); });
+    detectorsEl.append(b);
+  }
+
+  /** Select a detector; one that this server can't run falls back to the classic one. */
+  function setDetector(id) {
+    const usable = meta.detectors.find((d) => d.id === id && !d.problem);
+    detector = usable ? id : "classic";
+    for (const b of $$("button", detectorsEl)) b.setAttribute("aria-checked", String(b.dataset.detector === detector));
+    const problems = meta.detectors.filter((d) => d.problem).map((d) => `${d.label} is unavailable: ${d.problem}`);
+    $("#detector-help").textContent = [meta.detectors.find((d) => d.id === detector).help, ...problems].join(" ");
+  }
+  setDetector(detector);
 
   // ---------------------------------------------------------------- limits + defaults
   for (const el of $$('input[type="date"]')) { el.min = meta.min_date; el.max = iso(today); }
@@ -65,7 +91,7 @@ export function initForm({ meta, today, onChange }) {
     switch (mode) {
       case "buildup":
         return { mode, from_month: val("bu-from"), to_month: val("bu-to"), baseline: val("bu-baseline"),
-          fallback: $("#bu-fallback").checked };
+          fallback: $("#bu-fallback").checked, model: detector };
       case "patrol": {
         const kind = val("pa-ref-kind");
         const reference = { kind };
@@ -85,6 +111,7 @@ export function initForm({ meta, today, onChange }) {
       setBuildup({ from: p.from_month, to: p.to_month });
       $("#bu-baseline").value = p.baseline || "previous_year"; // requests made before the option existed
       $("#bu-fallback").checked = p.fallback !== false;
+      setDetector(p.model || "classic");
     }
     if (p.mode === "patrol") {
       setRange("pa", p.period);

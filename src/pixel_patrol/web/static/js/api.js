@@ -42,4 +42,5 @@ export const api = {
   job: (id) => request("GET", `/api/jobs/${encodeURIComponent(id)}`),
   cancel: (id) => request("DELETE", `/api/jobs/${encodeURIComponent(id)}`),
   reports: () => request("GET", "/api/reports"),
+  deleteReport: (aoi, run) => request("DELETE", `/api/reports/${encodeURIComponent(aoi)}/${encodeURIComponent(run)}`),
 };
