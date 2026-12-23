@@ -52,13 +52,12 @@ DETECTORS = [
     {
         "id": CLASSIC,
         "label": "Classic",
-        "help": "Pure math: the filtered difference in radar backscatter. Fast, no training.",
+        "help": "Pure math: the filtered difference in radar backscatter. Fast.",
     },
     {
         "id": LEARNED,
         "label": "Model",
-        "help": "A small neural network trained on radar images. It found more construction with "
-        "fewer false flags than Classic in tests, but runs slower.",
+        "help": "A small neural network trained on radar images. More accurate.",
     },
 ]
 

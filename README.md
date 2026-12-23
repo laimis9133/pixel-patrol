@@ -220,6 +220,10 @@ For all options, run `pixel-patrol --help`.
 The web interface lets you draw an area on a map, pick dates from presets, and browse past
 reports, so you don't need to write GeoJSON files or remember options.
 
+![The web interface: a satellite map with a rectangle drawn on the Curonian Spit, and a sidebar
+with the steps Area, Analysis, Dates, and Run. The Model detector is
+selected.](docs/images/webui.jpg)
+
 1. Install the web dependencies:
 
    ```bash
