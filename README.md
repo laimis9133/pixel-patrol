@@ -224,6 +224,9 @@ reports, so you don't need to write GeoJSON files or remember options.
 with the steps Area, Analysis, Dates, and Run. The Model detector is
 selected.](docs/images/webui.jpg)
 
+![The web interface: the Runs tab showing the completed high-latitude build-up analysis near
+the Finland border, with the report open in the browser.](docs/images/webui2.jpg)
+
 1. Install the web dependencies:
 
    ```bash
