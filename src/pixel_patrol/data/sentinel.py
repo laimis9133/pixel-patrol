@@ -33,6 +33,12 @@ S2_COLLECTION = "SENTINEL2_L2A"
 S1_BANDS = ("VV", "VH")
 # Sentinel-2 bands at 10 m and 20 m. The order is part of the cache file names: keep it.
 S2_BANDS = ("B04", "B02", "B03", "B08", "B8A", "B05", "B06", "B07", "B11", "B12")
+
+# SRTMGL1 only covers roughly 60°N to 56°S. Outside that range the openEO back-end's
+# default DEM is missing tiles, so we explicitly request a global DEM instead.
+SRTM_NORTH_LIMIT = 60.0
+SRTM_SOUTH_LIMIT = -56.0
+GLOBAL_DEM_COLLECTION = "COPERNICUS_30"
 S2_SCENE_CLASSES = "SCL"
 # Scene classes treated as "no observation": no data, saturated, cloud shadow, clouds, cirrus.
 S2_UNUSABLE_CLASSES = (0, 1, 3, 8, 9, 10)
@@ -119,7 +125,9 @@ class SentinelClient:
             temporal_extent=window.openeo_extent,
             bands=list(S1_BANDS),
         )
-        cube = cube.sar_backscatter(coefficient="sigma0-ellipsoid")
+        cube = cube.sar_backscatter(
+            coefficient="sigma0-ellipsoid", elevation_model=_elevation_model(aoi)
+        )
         cube = cube.resample_spatial(resolution=10, projection=aoi.utm_epsg)
         return cube.mask_polygon(aoi.geojson)
 
@@ -219,6 +227,19 @@ class SentinelClient:
             # Device-code flow on first use; the refresh token is cached afterwards.
             connection.authenticate_oidc(provider_id=self.settings.provider_id, display=_log_login)
         return connection
+
+
+def _elevation_model(aoi: AOI) -> str | None:
+    """Return the DEM collection to use for SAR backscatter over ``aoi``.
+
+    The default ``null`` DEM makes the back-end pick SRTMGL1, which does not cover
+    latitudes north of 60° or south of about -56°. For AOIs outside that range we
+    request the global Copernicus 30 m DEM.
+    """
+    _west, south, _east, north = aoi.geometry.bounds
+    if north > SRTM_NORTH_LIMIT or south < SRTM_SOUTH_LIMIT:
+        return GLOBAL_DEM_COLLECTION
+    return None
 
 
 def _log_login(text: str = "", **_kwargs: object) -> None:

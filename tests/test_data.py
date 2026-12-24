@@ -6,6 +6,7 @@ import pytest
 import xarray as xr
 
 from pixel_patrol.data.aoi import load_aoi
+from pixel_patrol.data.sentinel import GLOBAL_DEM_COLLECTION, _elevation_model
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.data.timeline import (
     TimeWindow,
@@ -129,3 +130,23 @@ def test_image_stack_concat_sorts_and_drops_duplicates():
 def test_missing_band_is_reported():
     with pytest.raises(ValueError, match="B04"):
         ImageStack.from_dataset(_dataset(), ["B04"])
+
+
+def _square(west: float, south: float, east: float, north: float) -> dict:
+    ring = [[west, south], [east, south], [east, north], [west, north], [west, south]]
+    return {"type": "Polygon", "coordinates": [ring]}
+
+
+def test_s1_elevation_model_uses_default_for_srtm_coverage():
+    aoi = load_aoi(_square(25, 55, 26, 56))
+    assert _elevation_model(aoi) is None
+
+
+def test_s1_elevation_model_falls_back_for_high_latitudes():
+    finland = load_aoi(_square(34, 61, 35, 62))
+    assert _elevation_model(finland) == GLOBAL_DEM_COLLECTION
+
+
+def test_s1_elevation_model_falls_back_for_low_southern_latitudes():
+    antarctica = load_aoi(_square(0, -60, 1, -59))
+    assert _elevation_model(antarctica) == GLOBAL_DEM_COLLECTION
