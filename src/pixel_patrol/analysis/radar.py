@@ -14,6 +14,7 @@ from datetime import date
 import numpy as np
 from scipy import ndimage
 
+from pixel_patrol.data.orbits import Track
 from pixel_patrol.data.stack import ImageStack
 
 # Sentinel-1 revisits each orbit track every 6 days with two satellites (every 12 with one).
@@ -28,19 +29,29 @@ def to_db(linear: np.ndarray) -> np.ndarray:
 
 
 def track_of(day: date) -> int:
-    """Identify the orbit track of a pass by its date (passes on one track repeat every 6 days).
+    """Guess the orbit track of a pass from its date (passes on one track repeat every 6 days).
 
     The viewing geometry differs between tracks, and metal structures look very different
-    from different angles, so changes are measured between passes of the same track.
+    from different angles, so changes are measured between passes of the same track. Only a
+    fallback for when the relative orbits are unknown, see ``pass_tracks``.
     """
     return day.toordinal() % TRACK_REPEAT_DAYS
 
 
-def split_by_track(s1: ImageStack) -> dict[int, ImageStack]:
+def pass_tracks(s1: ImageStack) -> list[Track]:
+    """The orbit track of every pass: its relative orbit, or a guess from the date.
+
+    The guess is wrong across changes of the constellation, such as the one-day shift in
+    June 2026.
+    """
+    return s1.tracks if s1.tracks is not None else [(track_of(day),) for day in s1.dates]
+
+
+def split_by_track(s1: ImageStack) -> dict[Track, ImageStack]:
     """Group the passes of a stack by orbit track."""
-    indices: dict[int, list[int]] = {}
-    for index, day in enumerate(s1.dates):
-        indices.setdefault(track_of(day), []).append(index)
+    indices: dict[Track, list[int]] = {}
+    for index, track in enumerate(pass_tracks(s1)):
+        indices.setdefault(track, []).append(index)
     return {track: s1.select(passes) for track, passes in indices.items()}
 
 
@@ -65,9 +76,8 @@ def interleaved_halves(s1: ImageStack) -> tuple[ImageStack, ImageStack] | None:
         return None
     first: list[int] = []
     second: list[int] = []
-    seen_per_track: dict[int, int] = {}
-    for index, day in enumerate(s1.dates):
-        track = track_of(day)
+    seen_per_track: dict[Track, int] = {}
+    for index, track in enumerate(pass_tracks(s1)):
         count = seen_per_track.get(track, 0)
         (first if count % 2 == 0 else second).append(index)
         seen_per_track[track] = count + 1

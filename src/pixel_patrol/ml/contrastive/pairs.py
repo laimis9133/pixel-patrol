@@ -31,6 +31,7 @@ from torch.utils.data import IterableDataset, get_worker_info
 
 from pixel_patrol.analysis.radar import split_by_track, to_db
 from pixel_patrol.data.aoi import AOI
+from pixel_patrol.data.orbits import Track
 from pixel_patrol.data.sentinel import S1_BANDS
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.data.timeline import month_windows, quarter_windows
@@ -41,7 +42,7 @@ log = logging.getLogger(__name__)
 
 UNCHANGED, BRIGHTER, DARKER, UNCERTAIN = 0, 1, 2, -1
 Example = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
-Passes = dict[int, np.ndarray]  # orbit track -> (T, H, W, 2)
+Passes = dict[Track, np.ndarray]  # orbit track -> (T, H, W, 2)
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,7 @@ class Site:
     """
 
     name: str
-    months: dict[date, dict[int, np.ndarray]]
+    months: dict[date, dict[Track, np.ndarray]]
     busy: bool = False
 
     @property
@@ -265,7 +266,7 @@ def _track_matched_change_db(before: Passes, after: Passes) -> tuple[np.ndarray,
 
 
 def _passes_by_track(site: Site) -> Passes:
-    tracks: dict[int, list[np.ndarray]] = {}
+    tracks: dict[Track, list[np.ndarray]] = {}
     for month in site.months.values():
         for track, passes in month.items():
             tracks.setdefault(track, []).append(passes)

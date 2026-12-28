@@ -30,6 +30,7 @@ class ImageStack:
         x: ``(W,)`` pixel-centre x coordinates in ``crs``.
         y: ``(H,)`` pixel-centre y coordinates in ``crs``.
         crs: Coordinate reference system of ``x`` and ``y``, e.g. ``"EPSG:32634"``.
+        tracks: Sentinel-1 only: relative orbit(s) of each image, or None if unknown.
     """
 
     data: np.ndarray
@@ -38,6 +39,7 @@ class ImageStack:
     x: np.ndarray
     y: np.ndarray
     crs: str | None
+    tracks: list[tuple[int, ...]] | None = None
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -69,7 +71,12 @@ class ImageStack:
         for index in sorted(range(len(dates)), key=lambda i: dates[i]):
             first_of_each_date.setdefault(dates[index], index)
         order = list(first_of_each_date.values())
-        return cls(data[order], [dates[i] for i in order], grid.bands, grid.x, grid.y, grid.crs)
+        tracks = None
+        if all(stack.tracks is not None for stack in stacks):
+            joined = [track for stack in stacks for track in stack.tracks or []]
+            tracks = [joined[i] for i in order]
+        ordered = [dates[i] for i in order]
+        return cls(data[order], ordered, grid.bands, grid.x, grid.y, grid.crs, tracks)
 
     # ------------------------------------------------------------------ properties
     @property
@@ -110,7 +117,8 @@ class ImageStack:
         """A stack with only the acquisitions at ``indices``."""
         indices = list(indices)
         dates = [self.dates[i] for i in indices]
-        return ImageStack(self.data[indices], dates, self.bands, self.x, self.y, self.crs)
+        tracks = None if self.tracks is None else [self.tracks[i] for i in indices]
+        return ImageStack(self.data[indices], dates, self.bands, self.x, self.y, self.crs, tracks)
 
     def subset(self, window: TimeWindow) -> ImageStack:
         """The acquisitions inside ``window``."""
@@ -136,7 +144,7 @@ class ImageStack:
         cols = np.abs(self.x[None, :] - other.x[:, None]).argmin(axis=1)
         rows = np.abs(self.y[None, :] - other.y[:, None]).argmin(axis=1)
         data = self.data[:, rows][:, :, cols]
-        return ImageStack(data, self.dates, self.bands, other.x, other.y, other.crs)
+        return ImageStack(data, self.dates, self.bands, other.x, other.y, other.crs, self.tracks)
 
     # ------------------------------------------------------------------ georeferencing
     def pixel_to_lonlat(self, row: float, col: float) -> tuple[float, float]:

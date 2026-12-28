@@ -180,7 +180,8 @@ pixel-patrol prints a summary and saves its output in
 | `result.json` | All results in machine-readable form. |
 | `summary.txt` | The verdict and its explanation as plain text. |
 
-Downloads are cached in `outputs/AOI_NAME/raw/`.
+Downloads are cached in `outputs/AOI_NAME/raw/`, together with the orbit numbers of the
+radar passes (`*.orbits.json`).
 
 ## Common options
 
@@ -326,7 +327,10 @@ following steps.
 
    1. It compares passes from the same orbit track only. The satellite views the ground from
       different angles on different tracks, and metal objects look very different from each
-      angle.
+      angle. pixel-patrol identifies the track by the relative orbit of each pass, which it
+      looks up in the CDSE catalogue. If the catalogue can't be reached, it guesses the
+      track from the date, which is wrong across changes of the satellite constellation such
+      as the one in June 2026.
    1. It computes the difference of the median backscatter in decibels (dB) for VV and VH.
    1. It removes the overall shift of the image, which comes from snow or soil moisture.
    1. It removes patterns larger than about 300 meters, such as fields drying out.
