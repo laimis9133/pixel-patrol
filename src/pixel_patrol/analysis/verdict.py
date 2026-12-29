@@ -307,6 +307,14 @@ def window_flags(
     }
 
 
+def significance_minimums(
+    months: list[TimeWindow], changes: list[MonthChange], params: BuildupParams
+) -> tuple[float, float]:
+    """The new and the removed area a window needs to be an arrival or a removal window."""
+    series = _series(months, changes, params)
+    return series.min_new, series.min_removed
+
+
 def _series(
     months: list[TimeWindow], changes: list[MonthChange], params: BuildupParams
 ) -> _Series:

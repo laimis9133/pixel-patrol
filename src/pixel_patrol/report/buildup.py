@@ -15,7 +15,7 @@ from matplotlib.patches import Rectangle
 from pixel_patrol.analysis import buildup
 from pixel_patrol.analysis.buildup import BuildupResult, Zone
 from pixel_patrol.analysis.optical import TRUE_COLOUR_BANDS, clearest_scene
-from pixel_patrol.analysis.verdict import window_flags
+from pixel_patrol.analysis.verdict import significance_minimums
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.data.timeline import TimeWindow
 from pixel_patrol.report import movement, style
@@ -102,83 +102,93 @@ def _month_tick(index: int, month: date | TimeWindow) -> str:
 
 
 def figure_monthly_chart(result: BuildupResult) -> bytes:
-    """Bar chart: new (up) and removed (down) radar-bright area per month."""
+    """Bar chart: new (up) and removed (down) radar-bright area per window, with findings.
+
+    Dashed lines show how much a window needs to count; a tag above a window names what was
+    found there (build-up, removed, came and went ...).
+    """
     months = result.months
     positions = np.arange(len(months))
     new = [change.new_ha or 0.0 for change in result.month_changes]
     removed = [-(change.removed_ha or 0.0) for change in result.month_changes]
+    min_new, min_removed = significance_minimums(months, result.month_changes, result.params)
 
-    figure = Figure(figsize=(13, 4.8))
+    figure = Figure(figsize=(13, 5.2))
     axes = figure.subplots()
-    flags = window_flags(months, result.month_changes, result.params)
-    shading = (
-        (flags["arrival"], style.INCREASE_COLOUR, "new area (arrival)"),
-        (flags["removal"], style.DECREASE_COLOUR, "removal"),
-        (flags["relocation"], "#9467bd", "moved around"),
-    )
-    for marks, colour, label in shading:
-        shown = False
-        for index, flag in enumerate(marks):
-            if flag:
-                axes.axvspan(
-                    index - 0.5,
-                    index + 0.5,
-                    color=colour,
-                    alpha=0.12,
-                    label=None if shown else f"significant: {label}",
-                )
-                shown = True
-    axes.bar(
-        positions,
-        new,
-        color=style.INCREASE_COLOUR,
-        label="new radar-bright area (metal / structures)",
-    )
+    axes.bar(positions, new, width=0.6, color=style.INCREASE_COLOUR, label="new radar-bright area")
     axes.bar(
         positions,
         removed,
+        width=0.6,
         color=style.DECREASE_COLOUR,
-        alpha=0.6,
         label="radar-bright area that disappeared",
     )
-    # Fixed limits with headroom for the labels; at least 1 ha up and 0.5 ha down.
-    top, bottom = max(max(new) * 1.25, 1.0), min(min(removed) * 1.25, -0.5)
+    top = max(max(new), min_new) * 1.45
+    bottom = min(min(removed), -min_removed) * 1.8
     axes.set_ylim(bottom, top)
-    for index, value in enumerate(new):
-        if value:
-            axes.text(
-                index,
-                value + 0.02 * (top - bottom),
-                f"{value:.1f}",
-                ha="center",
-                fontsize=10,
-                fontweight="bold",
-            )
+    axes.axhline(min_new, color=style.INCREASE_COLOUR, lw=1, ls="--", alpha=0.7)
+    axes.axhline(-min_removed, color=style.DECREASE_COLOUR, lw=1, ls="--", alpha=0.7)
+    axes.text(
+        -0.55,
+        min_new,
+        f" counts from {min_new:.1f} ha",
+        va="bottom",
+        ha="left",
+        fontsize=9,
+        color=style.MUTED,
+    )
+    span = top - bottom
+    for index, (up, down) in enumerate(zip(new, removed, strict=True)):
+        if up:
+            axes.text(index, up + 0.015 * span, f"{up:.1f}", ha="center", va="bottom", fontsize=10)
+        if down:
+            axes.text(index + 0.32, down, f" {-down:.1f}", ha="left", va="center", fontsize=10)
     for index, change in enumerate(result.month_changes):
         if not change.compared:
-            axes.text(
-                index,
-                0.05 * top,
-                "baseline" if change.is_baseline else "no data",
-                ha="center",
-                va="bottom",
-                rotation=90,
-                color="grey",
-                fontsize=9,
-            )
+            text = "baseline" if change.is_baseline else "no data"
+            axes.text(index, 0.5 * min_new, text, ha="center", va="center", color=style.MUTED)
+    for index, tags in _window_tags(result).items():
+        axes.text(
+            index,
+            top - 0.03 * span,
+            "\n".join(name for name, _ in tags),
+            ha="center",
+            va="top",
+            fontsize=9,
+            fontweight="bold",
+            color=tags[0][1],
+        )
     axes.axhline(0, color=style.TEXT, lw=0.8)
-    labels = [_month_tick(i, m).replace("\n", " ") for i, m in enumerate(months)]
+    labels = [_month_tick(i, m) for i, m in enumerate(months)]
     axes.set_xticks(positions, labels, fontsize=10)
-    axes.set_ylabel(f"hectares (vs. {compared_with(result)})", fontsize=10)
+    axes.set_xlim(-0.6, len(months) - 0.4)
+    axes.set_ylabel("hectares", fontsize=10)
     unit = "month" if result.is_monthly else "half month"
     axes.set_title(
-        f"How much radar-bright area (metal, structures) appeared and disappeared each {unit}?",
-        fontsize=13,
+        f"Radar-bright area (metal, structures) that appeared and disappeared each {unit}, "
+        f"compared with {compared_with(result)}",
+        fontsize=12,
     )
-    axes.legend(loc="upper left", fontsize=9)
-    axes.grid(axis="y", alpha=0.3)
+    axes.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), fontsize=9, ncol=2, frameon=False)
+    axes.grid(axis="y", alpha=0.25)
     figure.tight_layout()
     return style.to_png(figure)
+
+
+def _window_tags(result: BuildupResult) -> dict[int, list[tuple[str, str]]]:
+    """Names and colours of the area findings in each window, by window index."""
+    starts = {window.start: index for index, window in enumerate(result.months)}
+    tags: dict[int, list[tuple[str, str]]] = {}
+    for finding in result.verdict.findings:
+        if not finding.is_area:
+            continue
+        name, colour = movement.TAGS[finding.kind]
+        if finding.low_confidence:
+            name += " (?)"
+        for day in finding.windows:
+            if day in starts:
+                tags.setdefault(starts[day], []).append((name.lower(), colour))
+    return tags
 
 
 def zone_colours(count: int) -> list[tuple[float, float, float, float]]:
@@ -328,42 +338,84 @@ def write_report(
     figures: BuildupFigures,
     inputs: list[str],
 ) -> Path:
-    """Write ``report.html`` and return its path."""
-    unit = "Month by month" if result.is_monthly else "Half month by half month"
+    """Write ``report.html`` and return its path.
+
+    Order: the verdict, then *when* (area per window, objects per pass), then *where* (maps),
+    then each zone, and finally how to read the report and the method details.
+    """
+    unit = "month" if result.is_monthly else "half month"
     sections = [
         _verdict_html(result),
-        style.card("What is this?", _explanation_html(result)),
-        style.card(f"{unit}: radar-bright area", style.img(figures.chart)),
+        style.card(
+            "Month by month" if result.is_monthly else "Half month by half month",
+            style.img(figures.chart)
+            + style.caption(
+                f"Red bars: radar-bright area (vehicles, equipment, structures) that appeared "
+                f"during the {unit}; blue bars: area that disappeared. Only clusters larger "
+                f"than the {unit}'s noise level count. A {unit} is significant above the "
+                "dashed line; the tag above it says what was found."
+            ),
+        ),
     ]
     if result.objects is not None:
         sections.append(
             style.card(
-                "Pass by pass: large objects arriving and leaving",
-                movement.explanation_html(result.objects)
-                + style.img(figures.object_timeline)
-                + movement.window_table(result.objects),
+                "Pass by pass: large objects",
+                style.img(figures.object_timeline)
+                + style.caption(movement.explanation_text(result.objects))
+                + "<details><summary>Numbers per window</summary>"
+                + movement.window_table(result.objects)
+                + "</details>",
             )
         )
-    sections += [
-        style.card("Where", style.img(figures.locator) + style.img(figures.zone_map)),
-    ]
+    sections.append(
+        style.card(
+            "Where",
+            style.img(figures.zone_map)
+            + style.caption(
+                "Numbered outlines: zones where radar-bright area appeared (numbers) or "
+                "disappeared (L1, L2 ...). Dashed: the area of interest."
+            )
+            + style.img(figures.locator),
+        )
+    )
     if figures.object_map is not None and result.objects is not None:
         sections.append(
             style.card(
-                "Where objects moved",
-                style.img(figures.object_map) + movement.hotspot_table(result.objects),
+                "Where objects came and went",
+                style.img(figures.object_map)
+                + style.caption(
+                    "Green: objects that arrived; pink: objects that left. Large circles are "
+                    "unusual passes; numbers mark the busiest places, listed below."
+                )
+                + movement.hotspot_table(result.objects),
             )
         )
     sections += [
-        style.card("When each zone was active", style.img(figures.zone_table)),
         style.card(
-            "Zones in detail (radar on top, optical below; ● = active month; "
-            "red = more, blue = less)",
-            "".join(
-                _zone_html(result, zone, figures.zone_strips.get(zone.id)) for zone in result.zones
-            )
-            or "<p>No zones.</p>",
+            "When each zone was active",
+            style.img(figures.zone_table)
+            + style.caption(
+                f"Colour: radar change per {unit} (red more, blue less). Boxed: significant. "
+                "EO ✓ = the optical image confirms, EO – = no visible change, cloud = no clear "
+                "image."
+            ),
         ),
+        style.card(
+            "Zones in detail",
+            style.caption(
+                f"For each zone, one column per {unit}: radar on top, the clearest optical "
+                f"image below. ● marks the {unit}s in which the zone changed."
+            )
+            + (
+                "".join(
+                    _zone_html(result, zone, figures.zone_strips.get(zone.id))
+                    for zone in result.zones
+                )
+                or "<p>No zones.</p>"
+            ),
+        ),
+        style.card("How to read this report", _explanation_html(result)),
         style.card("Details", _details_html(result, inputs)),
     ]
     path = out_dir / "report.html"

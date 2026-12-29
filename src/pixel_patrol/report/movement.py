@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import html
 
+import matplotlib
 import numpy as np
 from matplotlib.dates import DateFormatter, date2num
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
 
 from pixel_patrol.analysis.objects import ObjectActivity
-from pixel_patrol.analysis.verdict import KIND_LABELS, Verdict
+from pixel_patrol.analysis.verdict import LOW_CONFIDENCE_PREFIX, Finding, Verdict
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.report import style
 
@@ -30,79 +30,133 @@ def verdict_class(verdict: Verdict) -> str:
     return LEVEL_CLASSES[verdict.level]
 
 
+# Short names and colours of the kinds of findings, for the tags of the verdict box.
+TAGS: dict[str, tuple[str, str]] = {
+    "buildup": ("Build-up", "#ff6b6b"),
+    "arrival": ("Possible build-up", "#ffa94d"),
+    "temporary": ("Came and went", "#e9d66b"),
+    "removal": ("Removed", "#74b9ff"),
+    "relocation": ("Moved around", "#c39bff"),
+    "objects": ("Objects moving", "#7ee081"),
+    "unusual_objects": ("Unusual movement", "#5fd3e6"),
+}
+
+
 def verdict_html(verdict: Verdict, extra_html: str = "") -> str:
-    """The verdict box: headline, explanation and a table of the findings."""
-    items = "".join(f"<li>{html.escape(line)}</li>" for line in verdict.lines)
-    findings = ""
-    if len(verdict.findings) > 1:
-        rows = "".join(
-            f"<tr><td>{html.escape(KIND_LABELS[f.kind])}</td>"
-            f"<td>{html.escape(f.summary)}</td>"
-            f"<td>{'high-sensitivity rescan' if f.low_confidence else ''}</td></tr>"
-            for f in verdict.findings
-        )
-        findings = (
-            f'<p><b>All findings, strongest first:</b></p><table class="scans">{rows}</table>'
-        )
+    """The verdict box: the verdict, what happened when, and the details folded away."""
+    level, _, summary = verdict.headline.removeprefix(LOW_CONFIDENCE_PREFIX).partition(": ")
+    badge = '<span class="lc">low confidence</span>' if verdict.low_confidence else ""
+    events = "".join(
+        _event_html(verdict, finding)
+        for finding in sorted(verdict.findings, key=lambda f: (f.windows[0], f.kind))
+    )
+    events_html = (
+        f'<p class="label">What happened</p><ul class="events">{events}</ul>' if events else ""
+    )
+    details = "".join(f"<li>{html.escape(line)}</li>" for line in verdict.lines)
     return (
-        f'<div class="verdict {verdict_class(verdict)}"><h2>{html.escape(verdict.headline)}</h2>'
-        f"<ul>{items}</ul>{findings}{extra_html}</div>"
+        f'<div class="verdict {verdict_class(verdict)}">'
+        f'<p class="level">{html.escape(level)}{badge}</p>'
+        + (f'<p class="what">{html.escape(_sentence(summary))}</p>' if summary else "")
+        + events_html
+        + f"<details><summary>Details</summary><ul>{details}</ul>{extra_html}</details></div>"
     )
 
 
-def figure_object_timeline(objects: ObjectActivity) -> bytes:
-    """Arrivals (up) and departures (down) of large objects per pass, by orbit track."""
-    compared = [p for p in objects.passes if p.compared]
-    figure = Figure(figsize=(13, 4.2))
-    axes = figure.subplots()
+def _event_html(verdict: Verdict, finding: Finding) -> str:
+    name, colour = TAGS[finding.kind]
+    window = next((w for w in verdict.windows if w.start == finding.windows[0]), None)
+    when = window.label(short=True) if window else f"{finding.windows[0]:%b %Y}"
+    badge = '<span class="lc">low confidence</span>' if finding.low_confidence else ""
+    return (
+        f'<li><span class="when">{html.escape(when)}</span>'
+        f'<span class="tag" style="background:{colour}">{html.escape(name)}</span>'
+        f"{html.escape(_sentence(finding.summary))}{badge}</li>"
+    )
+
+
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:] if text else text
+
+
+def figure_object_timeline(objects: ObjectActivity, max_labels: int = 4) -> bytes:
+    """Large objects pass by pass: how many there are (top), and how many came and went.
+
+    Each orbit track sees the area from its own angle, so each has its own line and marker.
+    Hollow markers are weather-affected passes, whose movements don't count.
+    """
+    figure = Figure(figsize=(13, 6.4))
+    present, moved = figure.subplots(
+        2, 1, sharex=True, gridspec_kw={"height_ratios": [1, 1.25], "hspace": 0.08}
+    )
     tracks = sorted({p.track for p in objects.passes})
+    colours = matplotlib.colormaps["tab10"]
     for number, track in enumerate(tracks):
-        passes = [p for p in compared if p.track == track]
-        if not passes:
-            continue
-        days = date2num([p.date for p in passes])
-        axes.bar(days, [p.arrived or 0 for p in passes], width=1.2, color=style.ARRIVAL_COLOUR)
-        axes.bar(days, [-(p.left or 0) for p in passes], width=1.2, color=style.DEPARTURE_COLOUR)
+        passes = [p for p in objects.passes if p.track == track]
         marker = TRACK_MARKERS[number % len(TRACK_MARKERS)]
-        axes.plot(days, [p.arrived or 0 for p in passes], marker, ms=3, color=style.TEXT, ls="")
-        axes.plot(days, [-(p.left or 0) for p in passes], marker, ms=3, color=style.TEXT, ls="")
-    top = max([p.arrived or 0 for p in compared] + [1])
-    bottom = max([p.left or 0 for p in compared] + [1])
-    for record in compared:
-        if record.unusual:
-            axes.annotate(
-                "!",
-                (date2num(record.date), top * 1.1),
-                ha="center",
-                color="#ffb000",
-                fontsize=13,
-                fontweight="bold",
+        colour = colours(number % 10)
+        label = f"orbit {'+'.join(map(str, track))}"
+        days = date2num([p.date for p in passes])
+        present.plot(days, [p.movable for p in passes], "-", color=colour, lw=1.2, alpha=0.8)
+        for weather in (False, True):
+            chosen = [p for p in passes if p.weather == weather]
+            present.plot(
+                date2num([p.date for p in chosen]),
+                [p.movable for p in chosen],
+                marker,
+                ms=5,
+                ls="",
+                color=colour,
+                markerfacecolor="none" if weather else colour,
+                label=None if weather else label,
             )
-    axes.axhline(0, color=style.TEXT, lw=0.8)
-    axes.set_ylim(-bottom * 1.3, top * 1.3)
-    axes.xaxis.set_major_formatter(DateFormatter("%d %b\n%Y"))
-    axes.set_ylabel("objects per pass")
-    axes.set_title(
-        "Large objects arriving (up) and leaving (down) since the previous pass of the same "
-        "orbit track  (! = unusual pass)",
+    present.set_ylabel("objects\npresent")
+    present.set_ylim(bottom=0)
+    present.grid(axis="y", alpha=0.25)
+    present.legend(loc="upper left", fontsize=8, ncol=len(tracks) + 1)
+    present.set_title(
+        "Large objects (vehicles, aircraft, equipment) on each radar pass, and how many "
+        "arrived (green) or left (pink) since the previous pass of the same orbit",
         fontsize=11,
     )
-    legend = [
-        Line2D([], [], color=style.ARRIVAL_COLOUR, lw=6, label="arrived"),
-        Line2D([], [], color=style.DEPARTURE_COLOUR, lw=6, label="left"),
-    ] + [
-        Line2D(
-            [],
-            [],
-            marker=TRACK_MARKERS[i % len(TRACK_MARKERS)],
-            ls="",
-            color=style.TEXT,
-            label=f"orbit {'+'.join(map(str, track))}",
+
+    compared = [p for p in objects.passes if p.compared]
+    days = date2num([p.date for p in compared])
+    moved.bar(days, [p.arrived or 0 for p in compared], width=2.2, color=style.ARRIVAL_COLOUR)
+    moved.bar(days, [-(p.left or 0) for p in compared], width=2.2, color=style.DEPARTURE_COLOUR)
+    top = max([p.arrived or 0 for p in compared] + [1])
+    bottom = max([p.left or 0 for p in compared] + [1])
+    moved.set_ylim(-bottom * 1.7, top * 1.7)
+    unusual = sorted(
+        (p for p in compared if p.unusual),
+        key=lambda p: -((p.arrived or 0) + (p.left or 0)),
+    )[:max_labels]
+    # Labels in the margin above (arrivals) or below (departures), stacked when close in time.
+    placed: list[tuple[float, bool]] = []
+    for record in sorted(unusual, key=lambda p: p.date):
+        up = (record.arrived or 0) >= (record.left or 0)
+        day = date2num(record.date)
+        level = sum(1 for d, u in placed if u == up and abs(d - day) < 20)
+        placed.append((day, up))
+        moved.annotate(
+            f"{record.date:%-d %b}: +{record.arrived} / \u2212{record.left}",
+            (day, top * 1.65 if up else -bottom * 1.65),
+            xytext=(4, -12 * level if up else 12 * level),
+            textcoords="offset points",
+            ha="left",
+            va="top" if up else "bottom",
+            fontsize=8,
+            color="#ffcc00",
+            fontweight="bold",
         )
-        for i, track in enumerate(tracks)
-    ]
-    axes.legend(handles=legend, loc="upper left", fontsize=8, ncol=len(legend))
-    axes.grid(axis="y", alpha=0.3)
+        moved.plot(
+            [day, day], [0, top * 1.6 if up else -bottom * 1.6], ":", color="#ffcc00", lw=0.6
+        )
+    moved.axhline(0, color=style.TEXT, lw=0.8)
+    moved.set_ylabel("arrived (up)\nleft (down)")
+    moved.grid(axis="y", alpha=0.25)
+    moved.xaxis.set_major_formatter(DateFormatter("%d %b\n%Y"))
+    figure.align_ylabels()
     figure.tight_layout()
     return style.to_png(figure)
 
@@ -210,28 +264,32 @@ def window_table(objects: ObjectActivity) -> str:
     return style.table(rows, list(rows[0]) if rows else [])
 
 
-def explanation_html(objects: ObjectActivity) -> str:
-    """How to read the object figures."""
-    routine = (
-        f"This area has routine traffic (usually about {objects.usual_per_pair:.0f} movements "
-        "between passes), so only passes with unusually many arrivals or departures count as "
-        "significant. "
-        if objects.routine
-        else ""
+def explanation_text(objects: ObjectActivity) -> str:
+    """How to read the object figures, as plain text."""
+    text = (
+        "Every radar pass is compared with the previous pass of the same orbit track (same "
+        "viewing angle). A compact object far brighter than its surroundings that was not "
+        "there before has arrived; one that was there and is gone has left. These are "
+        "vehicles, aircraft, equipment or containers; one object can be several vehicles "
+        "parked close together. Hollow markers: passes whose whole scene changed (wet snow, "
+        "frost, rain); their movements count only if another orbit saw the same. "
     )
+    if objects.routine:
+        text += (
+            f"This area has routine traffic (usually about {objects.usual_per_pair:.0f} "
+            "movements between passes), so only unusual passes count. "
+        )
     if objects.cluttered:
-        routine += (
+        text += (
             f"It is also cluttered ({objects.movable_per_km2:.0f} movable reflectors per km² "
             "and pass, like a town), so object evidence here is weak. "
         )
-    return (
-        "<p>Every radar pass is compared with the previous pass of the same orbit track "
-        "(same viewing angle). A compact object far brighter than its surroundings that was "
-        "not there before has <b>arrived</b>; one that was there and is gone has <b>left</b>. "
-        "These are vehicles, aircraft, equipment or containers: too small or too short-lived "
-        "for the area change above. One mark can be several vehicles parked close together. "
-        "Pass pairs whose whole scene changed (wet snow, frost, rain) are left out. "
-        f"{routine}On quiet land of this size about {objects.chance_per_pair:.1f} movements "
-        "per pass pair happen by chance. One unusual pass is weak evidence; two in a window, "
-        "or a window far above its usual level, are strong.</p>"
+    return text + (
+        "One unusual pass is weak evidence; two in a window, or a window far above its usual "
+        "level, are strong."
     )
+
+
+def explanation_html(objects: ObjectActivity) -> str:
+    """How to read the object figures."""
+    return f"<p>{html.escape(explanation_text(objects))}</p>"
