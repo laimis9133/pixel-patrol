@@ -210,9 +210,13 @@ def figure_gallery(
         return None
 
     window = _apron_window(result.apron)
-    rows = int(np.ceil(len(panels) / 2))
-    figure = Figure(figsize=(15, 2.6 * rows))
-    grid = figure.subplots(rows, 2, squeeze=False)
+    aspect = (window[0].stop - window[0].start) / max(window[1].stop - window[1].start, 1)
+    # A long, narrow airfield: all chips side by side; a compact one: two per row.
+    columns = len(panels) if aspect > 1.5 else 2
+    rows = int(np.ceil(len(panels) / columns))
+    width = 15 / columns
+    figure = Figure(figsize=(15, rows * (min(width * aspect, 9) + 0.4)))
+    grid = figure.subplots(rows, columns, squeeze=False)
     for axes in grid.ravel():
         axes.axis("off")
     for axes, (sensor, day, image) in zip(grid.ravel(), panels, strict=False):
@@ -231,7 +235,8 @@ def figure_gallery(
                     lw=1.1,
                 )
             )
-        axes.set_title(f"{sensor} {day}: {len(found)} objects", fontsize=9)
+        name = "radar" if sensor == "S1" else "optical"
+        axes.set_title(f"{day:%-d %b}\n{name}: {len(found)}", fontsize=9)
     figure.tight_layout()
     return style.to_png(figure)
 
@@ -291,11 +296,22 @@ def write_report(
     sections = [movement.verdict_html(verdict)] if verdict is not None else []
     sections += [
         style.kpis(key_numbers),
-        style.card("Summary", f"<pre>{html.escape(summary)}</pre>"),
-        style.card("Where objects are parked", style.img(figures.overview)),
         style.card(
-            "Activity over time",
+            "Where objects are parked",
+            style.img(figures.overview)
+            + style.caption(
+                "Cyan: the airfield's hard surfaces (runway, taxiways, aprons). Circles: places "
+                "where objects were seen; red on most dates, yellow on some (bigger = more often)."
+            ),
+        ),
+        style.card(
+            "Objects on the hard surfaces over time",
             style.img(figures.timeline)
+            + style.caption(
+                "Objects detected on each radar (and clear optical) acquisition, and their "
+                "6-day mean."
+            )
+            + "<details><summary>Numbers for the last months</summary>"
             + style.table(
                 activity_rows,
                 [
@@ -309,9 +325,9 @@ def write_report(
                     "s2_max",
                     "spots_used",
                 ],
-            ),
+            )
+            + "</details>",
         ),
-        style.card("Latest acquisitions", style.img(figures.gallery)),
     ]
     if movements is not None:
         timeline, where = movement_figures
@@ -331,12 +347,20 @@ def write_report(
                 + movement.hotspot_table(movements),
             )
         )
+    sections.append(
+        style.card(
+            "Latest acquisitions",
+            style.img(figures.gallery)
+            + style.caption("The airfield on the latest acquisitions; boxes: detected objects."),
+        )
+    )
     if figures.comparison:
         sections.append(style.card("Then vs now", style.img(figures.comparison)))
     sections += [
         style.card(
             "Parking positions",
-            style.table(
+            "<details><summary>All parking positions</summary>"
+            + style.table(
                 spot_rows,
                 [
                     "id",
@@ -351,12 +375,14 @@ def write_report(
                     "lat",
                     "lon",
                 ],
-            ),
+            )
+            + "</details>",
         ),
         style.card(
-            "Raw data",
+            "Details",
+            f"<details><summary>Numbers and data</summary><pre>{html.escape(summary)}</pre>"
             '<p class="note">Full results: <code>result.json</code>. '
-            f"Inputs: {html.escape(', '.join(inputs))}</p>",
+            f"Inputs: {html.escape(', '.join(inputs))}</p></details>",
         ),
     ]
     path = out_dir / "report.html"

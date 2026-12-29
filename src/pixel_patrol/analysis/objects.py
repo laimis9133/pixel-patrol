@@ -391,26 +391,38 @@ class ObjectActivity:
 def contrast_db(s1: ImageStack, index: int, background_px: int) -> tuple[np.ndarray, np.ndarray]:
     """VV backscatter of one pass above its surroundings in dB, and where the pass has data.
 
-    Returns ``(contrast, db)``: contrast is NaN where the pass has no data.
+    Returns ``(contrast, db)``: contrast is NaN where the pass has no data. The surroundings
+    are averaged over pixels with data only, so the edge of the data (the end of a download
+    without margin, the edge of a swath) does not look like a row of bright objects.
     """
     vv = s1.band("VV")[index]
     covered = np.isfinite(vv) & (vv > 0)
     db = radar.to_db(np.where(covered, vv, np.nan))
-    # Fill gaps with a dark value: the filters have no NaN handling.
-    filled = np.where(covered, db, -30.0).astype(np.float32)
-    surroundings = robust_mean(filled, background_px)
-    contrast = np.where(covered, filled - surroundings, np.nan)
+    surroundings = robust_mean(
+        np.where(covered, db, 0.0).astype(np.float32), background_px, covered
+    )
+    contrast = np.where(covered, db - surroundings, np.nan)
     return contrast, np.where(covered, db, np.nan)
 
 
-def robust_mean(db: np.ndarray, size: int, clip_db: float = 3.0) -> np.ndarray:
+def robust_mean(
+    db: np.ndarray, size: int, valid: np.ndarray | None = None, clip_db: float = 3.0
+) -> np.ndarray:
     """Local mean of dB values that a few bright objects hardly raise.
 
     Values more than ``clip_db`` above a first local mean are capped before the second mean.
-    Close to a local median for speckle, and about a hundred times faster.
+    Close to a local median for speckle, and about a hundred times faster. With ``valid``,
+    only those pixels are averaged (normalised convolution); others may hold anything.
     """
-    first = ndimage.uniform_filter(db, size)
-    return ndimage.uniform_filter(np.minimum(db, first + clip_db), size)
+    if valid is None:
+        first = ndimage.uniform_filter(db, size)
+        return ndimage.uniform_filter(np.minimum(db, first + clip_db), size)
+    weight = ndimage.uniform_filter(valid.astype(np.float32), size)
+    weight = np.maximum(weight, 1e-6)
+    values = np.where(valid, db, 0.0).astype(np.float32)
+    first = ndimage.uniform_filter(values, size) / weight
+    clipped = np.where(valid, np.minimum(values, first + clip_db), 0.0)
+    return ndimage.uniform_filter(clipped, size) / weight
 
 
 def find_objects(
