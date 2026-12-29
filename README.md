@@ -450,8 +450,13 @@ calendar months by default, or half months with `--cadence half-month`.
 - Wet snow, thaw, and flooding change the radar backscatter and can cause false alarms,
   especially in winter.
 - Farmland changes with the season. Ploughing, sowing, and harvest can look like new or
-  removed radar-bright area that the vegetation filter doesn't catch. Use
-  `--baseline previous_year` for areas with fields, and check the optical images.
+  removed radar-bright area that the vegetation filter doesn't catch. The
+  `previous_year` baseline doesn't remove this: crop rotation makes fields differ from year
+  to year as well. Check the optical images of zones in fields.
+- A fast change inside one month can hide itself. The noise floor compares the two halves
+  of a month's passes, so equipment that arrives in mid-month makes the halves differ and
+  raises that month's bar for what counts. Large, short-lived build-ups can then show only
+  in the pass-by-pass object analysis.
 - Roads, railways, and towns have traffic. The object analysis treats regular traffic as
   routine, but unusual traffic, such as harvest machinery, is reported as activity.
 - There is no ground truth. Always check the zone images in the report.
