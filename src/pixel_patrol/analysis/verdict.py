@@ -32,7 +32,7 @@ from pixel_patrol.data.timeline import TimeWindow
 
 if TYPE_CHECKING:
     from pixel_patrol.analysis.buildup import BuildupParams, MonthChange, Zone
-    from pixel_patrol.analysis.objects import ObjectActivity, PassObjects
+    from pixel_patrol.analysis.objects import ObjectActivity, PassObjects, WindowMoves
 
 WINTER_MONTHS = (12, 1, 2, 3)
 LOW_CONFIDENCE_PREFIX = "LOW-CONFIDENCE: "
@@ -46,17 +46,30 @@ HEADLINES: dict[Level, str] = {
     "none": "NO SIGNIFICANT ACTIVITY",
 }
 FindingKind = Literal[
-    "buildup", "arrival", "temporary", "removal", "relocation", "objects", "unusual_objects"
+    "buildup",
+    "gradual",
+    "arrival",
+    "temporary",
+    "removal",
+    "relocation",
+    "objects",
+    "unusual_objects",
+    "objects_rise",
+    "objects_fall",
 ]
+OBJECT_KINDS = ("objects", "unusual_objects", "objects_rise", "objects_fall")
 # Words for each kind of finding, used as the start of its line.
 KIND_LABELS: dict[str, str] = {
     "buildup": "Build-up",
+    "gradual": "Gradual build-up",
     "arrival": "New radar-bright area",
     "temporary": "Came and went",
     "removal": "Removed",
     "relocation": "Moved around",
     "objects": "Large objects moving",
     "unusual_objects": "Unusual movement",
+    "objects_rise": "Objects accumulating",
+    "objects_fall": "Objects gone",
 }
 
 
@@ -86,7 +99,7 @@ class Finding:
     @property
     def is_area(self) -> bool:
         """Whether it comes from the area change analysis (not from object movements)."""
-        return self.kind not in ("objects", "unusual_objects")
+        return self.kind not in OBJECT_KINDS
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-friendly summary."""
@@ -219,7 +232,7 @@ def decide_verdict(
         objects: Movements of large objects, if analysed.
     """
     series = _series(months, changes, params)
-    findings, run = _area_findings(series, zones, baseline, params.buildup_min_months)
+    findings, run = _area_findings(series, zones, baseline, params)
     findings += _object_findings(objects)
     findings.sort(key=_rank)
     level: Level = findings[0].level if findings else "none"
@@ -234,7 +247,7 @@ def decide_verdict(
             f"{series.removed_background:.1f} ha/{unit} of removed radar-bright area "
             "(ordinary change)."
         )
-    if is_buildup:
+    if is_buildup and run:
         lines += _buildup_lines(series, run, zones, baseline)
     if any(series.new) or any(series.removed):
         lines += _zone_lines(zones)
@@ -254,27 +267,31 @@ def decide_verdict(
         new_ha=series.new,
         background_ha=series.background,
         peak_month=months[peak].start if months else None,
-        buildup_months=[months[i].start for i in run] if is_buildup else [],
+        buildup_months=(
+            [months[i].start for i in run] if run else findings[0].windows if is_buildup else []
+        ),
         windows=months,
     )
 
 
-def _rank(finding: Finding) -> tuple[bool, bool, int, float]:
+def _rank(finding: Finding) -> tuple[bool, bool, int, bool, float]:
     """Sort key of findings, strongest first.
 
     Confident before low-confidence; among low-confidence ones, object movements (measured
     at normal sensitivity) before area changes that only a high-sensitivity rescan found.
-    Then by level and size.
+    Then by level; at the same level area findings before object findings (sizes are in
+    hectares and in objects, which don't compare); then by size.
     """
     rescan = finding.low_confidence and finding.is_area
-    return finding.low_confidence, rescan, LEVELS.index(finding.level), -finding.size
+    level = LEVELS.index(finding.level)
+    return finding.low_confidence, rescan, level, not finding.is_area, -finding.size
 
 
 def decide_object_verdict(objects: ObjectActivity | None) -> Verdict:
     """A verdict from the movements of large objects alone (e.g. on an airfield)."""
     findings = _object_findings(objects)
     findings.sort(key=_rank)
-    level: Level = "activity" if findings else "none"
+    level: Level = findings[0].level if findings else "none"
     if findings:
         headline = f"{HEADLINES[level]}: {findings[0].summary}"
     elif objects is None:
@@ -355,15 +372,107 @@ def _percentile(values: list[float]) -> float:
 
 # ---------------------------------------------------------------------- area findings
 def _area_findings(
-    series: _Series, zones: list[Zone], baseline: str, min_months: int
+    series: _Series, zones: list[Zone], baseline: str, params: BuildupParams
 ) -> tuple[list[Finding], list[int]]:
     """Findings from the area change, and the windows of a sustained build-up (if any)."""
-    run = _buildup_run(series, min_months)
+    run = _buildup_run(series, params.buildup_min_months)
     findings = [_buildup_finding(series, zones, run)] if run else []
     arrivals, departures = _arrival_findings(series, zones, baseline, run)
     findings += arrivals
+    if baseline == "previous_month":
+        gradual, more_departures = _gradual_findings(series, zones, params.gradual_min_ha)
+        findings += gradual
+        departures |= more_departures
     findings += _removal_findings(series, zones, departures)
     return findings, run
+
+
+def _gradual_findings(
+    series: _Series, zones: list[Zone], min_step_ha: float
+) -> tuple[list[Finding], set[int]]:
+    """Consecutive windows that each add a little area, together enough to count.
+
+    With a window-to-window baseline, equipment arriving over several months is new in each
+    month by a small amount only. Two or more consecutive *growth windows* (at least
+    ``min_step_ha`` new, little removed, not an arrival window themselves) that add up to an
+    arrival window's minimum are a possible build-up; three or more adding up to twice the
+    minimum are a build-up. If most of it disappears again later, it came and went.
+    Returns the findings and the windows in which it left.
+    """
+    months, new, removed = series.months, series.new, series.removed
+    growth = [
+        i in series.compared
+        and not series.flagged[i]
+        and new[i] >= min_step_ha
+        and removed[i] <= 0.5 * new[i]
+        for i in range(len(months))
+    ]
+    findings: list[Finding] = []
+    departures: set[int] = set()
+    for run in _runs(growth):
+        total = sum(new[i] for i in run)
+        if len(run) < 2 or total < series.min_new:
+            continue
+        when = _span(months, run)
+        steps = " + ".join(f"{new[i]:.1f}" for i in run)
+        where = _zones_text(zones, run, "more")
+        left_by = _left_after(series, run[-1], total)
+        if left_by is not None:
+            departures.add(left_by)
+            findings.append(
+                Finding(
+                    "activity",
+                    "temporary",
+                    [months[i].start for i in run],
+                    f"{total:.1f} ha of radar-bright objects arrived gradually ({when}) and "
+                    f"left by {months[left_by].label()}",
+                    f"{KIND_LABELS['temporary']}: {steps} = {total:.1f} ha of new "
+                    f"radar-bright area over {when}{where}, gone again by "
+                    f"{months[left_by].label()}.",
+                    total,
+                )
+            )
+            continue
+        level: Level = (
+            "buildup" if len(run) >= 3 and total >= 2 * series.min_new else ("possible_buildup")
+        )
+        findings.append(
+            Finding(
+                level,
+                "gradual",
+                [months[i].start for i in run],
+                f"{total:.1f} ha of new radar-bright area built up gradually, {when}",
+                f"{KIND_LABELS['gradual']}: {steps} = {total:.1f} ha of new radar-bright area "
+                f"over {when}{where}; no single window was enough on its own.",
+                total,
+            )
+        )
+    return findings, departures
+
+
+def _runs(flags: list[bool]) -> list[list[int]]:
+    """All runs of consecutive true values, as lists of indices."""
+    runs: list[list[int]] = []
+    current: list[int] = []
+    for index, flag in enumerate(flags):
+        if flag:
+            current.append(index)
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _left_after(series: _Series, last: int, total: float) -> int | None:
+    """The window by which at least half of ``total`` had disappeared again (None: stayed)."""
+    removed = 0.0
+    for j in range(last + 1, len(series.months)):
+        removed += series.removed[j]
+        if removed >= 0.5 * total:
+            return j
+    return None
 
 
 def _buildup_run(series: _Series, min_months: int) -> list[int]:
@@ -535,15 +644,18 @@ def _span(months: list[TimeWindow], indices: list[int]) -> str:
 def _object_findings(objects: ObjectActivity | None) -> list[Finding]:
     """Findings from the movements of large objects.
 
-    Windows with unusual passes always count. Windows with clearly more movements than chance
-    count too, unless the area always has traffic (a road, an airfield, a town).
+    Windows with unusual passes always count, and so do windows far above what their passes
+    usually show if they are also above chance. Windows with clearly more movements than
+    chance count too, unless the area always has traffic (a road, an airfield, a town).
     """
     if objects is None:
         return []
-    findings = []
+    findings = _level_findings(objects)
     for window in objects.windows:
         unusual = [p for p in objects.passes if p.date in window.unusual_passes]
-        if not (unusual or (window.active and not objects.routine)):
+        if not (
+            unusual or (window.strong and window.active) or (window.active and not objects.routine)
+        ):
             continue
         kind: FindingKind = "unusual_objects" if unusual else "objects"
         totals = (
@@ -555,6 +667,11 @@ def _object_findings(objects: ObjectActivity | None) -> list[Finding]:
                 _unusual_pass_text(record) for record in unusual
             )
             detail += f". In total {totals}."
+        elif window.strong:
+            detail = (
+                f"{KIND_LABELS[kind]} in {window.window.label()}: {totals}, far above what "
+                f"these passes usually show (about {window.usual:.0f})."
+            )
         else:
             detail = (
                 f"{KIND_LABELS[kind]} in {window.window.label()}: {totals}, about "
@@ -580,6 +697,52 @@ def _object_findings(objects: ObjectActivity | None) -> list[Finding]:
             )
         )
     return findings
+
+
+def _level_findings(objects: ObjectActivity) -> list[Finding]:
+    """Rises and falls of the number of objects present, consecutive windows together."""
+    findings = []
+    group: list[WindowMoves] = []
+    for window in [*objects.windows, None]:
+        same = window is not None and group and window.level_change == group[0].level_change
+        if window is not None and window.level_change and (not group or same):
+            group.append(window)
+            continue
+        if group:
+            findings.append(_level_finding(group, objects))
+        group = [window] if window is not None and window.level_change else []
+    return findings
+
+
+def _level_finding(group: list[WindowMoves], objects: ObjectActivity) -> Finding:
+    """One rise or fall of the number of objects present, over consecutive windows."""
+    rise = group[0].level_change == "rise"
+    kind: FindingKind = "objects_rise" if rise else "objects_fall"
+    when = (
+        group[0].window.label()
+        if len(group) == 1
+        else (f"{group[0].window.label()} – {group[-1].window.label()}")
+    )
+    level = float(np.mean([w.level or 0.0 for w in group]))
+    usual = float(np.mean([w.usual_level or 0.0 for w in group]))
+    passes = sum(w.level_passes for w in group)
+    what = (
+        "large objects (vehicles, aircraft, equipment) stand in the area, far more than "
+        if rise
+        else "large objects stand in the area, far fewer than "
+    )
+    weak = " Weak evidence: a busy area with many reflectors." if objects.cluttered else ""
+    return Finding(
+        "possible_buildup" if rise else "activity",
+        kind,
+        [w.window.start for w in group],
+        f"{level:.0f} large objects per pass in {when}, usually {usual:.0f}",
+        f"{KIND_LABELS[kind]}: in {when} on average {level:.0f} {what}the usual {usual:.0f} "
+        f"per pass before the period; {passes} passes on the orbit tracks agree.{weak}"
+        + _hotspot_text(objects),
+        abs(level - usual),
+        low_confidence=objects.cluttered,
+    )
 
 
 def _unusual_pass_text(record: PassObjects) -> str:

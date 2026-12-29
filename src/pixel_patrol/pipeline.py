@@ -54,7 +54,9 @@ FIRST_DATA_DATE = date(2015, 7, 1)
 # Radar filters need surroundings: download the AOI plus this margin.
 CONTEXT_M = 300.0
 MAX_PARALLEL_DOWNLOADS = 3  # openEO limits concurrent requests per account
-OBJECT_LEAD_DAYS = 30
+# Passes before the first window: the usual number of objects and their usual traffic, which
+# the study windows are judged against (the radar is downloaded anyway for the noise floor).
+OBJECT_LEAD_DAYS = 365
 
 
 @dataclass(frozen=True)
@@ -219,7 +221,7 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
 def _object_activity(
     s1: ImageStack, region: np.ndarray, windows: list[TimeWindow]
 ) -> ObjectActivity | None:
-    # A month before the first window: its first passes need something to compare with.
+    # History before the first window: the usual level and traffic of large objects.
     recent = s1.subset(
         TimeWindow(windows[0].start - timedelta(days=OBJECT_LEAD_DAYS), windows[-1].end)
     )

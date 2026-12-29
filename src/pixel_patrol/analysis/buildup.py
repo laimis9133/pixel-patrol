@@ -77,6 +77,8 @@ class BuildupParams:
         buildup_min_ha: A build-up month adds at least this much new area ...
         buildup_min_months: ... for at least this many consecutive months ...
         background_factor: ... and at least this many times the typical month.
+        gradual_min_ha: With a window-to-window baseline, consecutive windows adding at least
+            this much new area each can together make a (possible) build-up.
         buildup_min_share: For small AOIs ``buildup_min_ha`` is capped at this share of the
             AOI area, otherwise it could never be reached.
         min_vv_share: A change cluster counts only if its mean VV change is at least this
@@ -103,6 +105,7 @@ class BuildupParams:
     buildup_min_months: int = 2
     background_factor: float = 2.5
     buildup_min_share: float = 0.1
+    gradual_min_ha: float = 0.5
     min_vv_share: float = 0.1
     noise_history_years: int = 2
     noise_history_factor: float = 2.0
@@ -124,6 +127,7 @@ class BuildupParams:
             zone_min_ha=0.1,
             active_db=2.0,
             buildup_min_ha=0.3,
+            gradual_min_ha=0.2,
             noise_margin_m=100.0,
         )
 
