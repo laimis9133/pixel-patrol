@@ -298,3 +298,20 @@ def test_matched_passes_subsamples_each_track():
     matched = buildup.matched_passes(history, current)
     assert matched.tracks == [(7,), (9,)]
     assert buildup.matched_passes(history.select([0]), current).tracks == [(7,)]  # 9 missing
+
+
+def test_zone_strip_keeps_cloudy_months_the_same_size():
+    """A month without a clear optical image still gets a chip of the zone's size."""
+    from pixel_patrol.report.buildup import figure_zone_strip
+    from tests.synthetic import optical_stack
+
+    s1 = two_years()
+    s2 = optical_stack(every(10, date(2021, 1, 1), 18), (H, W))
+    data = s2.data.copy()
+    cloudy = [i for i, day in enumerate(s2.dates) if day.month == 4]
+    data[cloudy] = np.nan  # April: all masked as cloud
+    s2 = ImageStack(data, s2.dates, s2.bands, s2.x, s2.y, s2.crs)
+    result = buildup.analyse(s1, s2, MONTHS, CLASSIC, baseline="previous_year")
+    zone = next(z for z in result.zones if z.kind == "more")
+    png = figure_zone_strip(result, zone, s1, s2)
+    assert png.startswith(b"\x89PNG")
