@@ -1,7 +1,8 @@
 # pixel-patrol
 
-pixel-patrol finds new structures, vehicles, and aircraft in an area that you describe with a
-GeoJSON polygon. It uses free satellite data from the European Copernicus program:
+pixel-patrol finds activity in an area that you describe with a GeoJSON polygon: new
+structures, vehicles that arrive or leave, and aircraft that come and go. It uses free
+satellite data from the European Copernicus program:
 
 - **Sentinel-1 radar** sees through clouds and responds strongly to metal objects and
   buildings. pixel-patrol uses it to detect changes.
@@ -9,7 +10,18 @@ GeoJSON polygon. It uses free satellite data from the European Copernicus progra
   confirm what the radar detects.
 
 You run one command with a GeoJSON file and a date range. pixel-patrol downloads the data,
-analyzes it month by month, and writes an HTML report with maps, charts, and a verdict.
+analyzes it month by month (or half month by half month), follows large objects from one
+radar pass to the next, and writes an HTML report with maps, charts, and a verdict:
+
+| Verdict | Meaning |
+|---|---|
+| **BUILD-UP DETECTED** | New radar-bright area (vehicles, equipment, structures) grew over two or more consecutive months. |
+| **POSSIBLE BUILD-UP DETECTED** | New radar-bright area appeared in one month and stayed, or appeared in the last month. |
+| **SIGNIFICANT ACTIVITY DETECTED** | Something left or moved: radar-bright area disappeared, came and went, or moved around within the area; or large objects such as aircraft and vehicles arrived and left far more than usual. |
+| **NO SIGNIFICANT ACTIVITY** | Nothing above the area's normal level. |
+
+The report lists every finding, so one run can show, for example, a build-up in autumn and a
+departure in February.
 
 ```bash
 pixel-patrol examples/aoi.geojson --start 2024-01 --end 2024-06
@@ -188,7 +200,8 @@ radar passes (`*.orbits.json`).
 | Option | Values | Description |
 |---|---|---|
 | `--start`, `--end` | `YYYY-MM` or `YYYY-MM-DD` | Required. The period to analyze. A month means its first day for `--start` and its last day for `--end`. Data is available from July 2015. |
-| `--analysis` | `buildup` (default), `airfield` | `buildup` looks for new structures and vehicles month by month. `airfield` looks for aircraft-sized objects on runways and aprons. |
+| `--analysis` | `buildup` (default), `airfield` | `buildup` looks for any activity month by month: build-up, removals, and moving objects. `airfield` looks for aircraft-sized objects on runways and aprons, and reports unusual arrivals and departures. |
+| `--cadence` | `month` (default), `half-month` | For `buildup`: the length of the windows that are compared. `half-month` shows faster change, such as the last few weeks, but is noisier. |
 | `--sensitivity` | `auto` (default), `normal`, `high` | `high` finds weaker and smaller changes but raises more false alarms. `auto` scans at `normal` sensitivity first and scans again at `high` if it finds nothing. |
 | `--model` | `classic` (default), `learned`, a checkpoint file | The change detector. `classic` is pure math. `learned` is the [trained model](weights/learned-comparison/README.md) that ships with pixel-patrol; it needs `pip install -e ".[ml]"`. To use your own model, pass the path of its checkpoint. See [Add a model](#add-a-model). |
 | `--baseline` | See the description | What to compare each month with. For `buildup`: `previous_month` (default), `first_month` (cumulative change), or `previous_year` (same month a year earlier, which cancels seasonal effects). For `airfield`: `none` (default) or `previous_year`. |
@@ -208,6 +221,9 @@ pixel-patrol site.geojson --start 2021-01 --end 2022-02 --model learned
 
 # Look for weak changes only, without the automatic rescan
 pixel-patrol site.geojson --start 2021-01 --end 2022-02 --sensitivity high
+
+# What happened in the last weeks? Half month by half month
+pixel-patrol site.geojson --start 2026-10 --end 2026-12 --cadence half-month
 
 # Monitor an airfield and compare with the same months a year earlier
 pixel-patrol airbase.geojson --start 2024-09-01 --end 2024-11-30 \
@@ -281,10 +297,12 @@ GeoJSON + dates
    │
    ▼
 2. Detect change    a change detector compares the radar images of each month with
-                    the baseline and scores every pixel
+                    the baseline and scores every pixel; large objects are followed
+                    from one radar pass to the next
    │
    ▼
-3. Decide           noise floor, zones, optical check, verdict
+3. Decide           noise floor, zones, optical check, verdict (build-up, possible
+                    build-up, significant activity, or none)
    │
    ▼
 4. Report           report.html, result.json, summary.txt
@@ -296,7 +314,7 @@ The code follows the same structure:
 |---|---|
 | Command line and run | `src/pixel_patrol/cli.py`, `src/pixel_patrol/pipeline.py` |
 | Download and cache | `src/pixel_patrol/data/` |
-| Detect change | `src/pixel_patrol/analysis/change.py`, `src/pixel_patrol/ml/` |
+| Detect change | `src/pixel_patrol/analysis/change.py`, `objects.py`, `src/pixel_patrol/ml/` |
 | Decide | `src/pixel_patrol/analysis/buildup.py`, `optical.py`, `verdict.py`, `airfield.py` |
 | Report | `src/pixel_patrol/report/` |
 
@@ -317,6 +335,9 @@ pixel-patrol combines all passes of a month into a median image, and then applie
 following steps.
 
 ### How the build-up analysis recognizes changes
+
+The `buildup` analysis looks for any activity, not only build-up. It works on *windows*:
+calendar months by default, or half months with `--cadence half-month`.
 
 1. **Download with context.** pixel-patrol downloads the area plus 300 meters around it,
    because the filters in the next step need surroundings. It only reports changes inside
@@ -342,7 +363,14 @@ following steps.
    alternating within each orbit track. Nothing real changes between the halves of one
    month, so any "change" between them comes from speckle and weather. The largest group of
    changed pixels between the halves is the month's *noise floor*. A real change must cover
-   a larger area than the noise floor to count.
+   a larger area than the noise floor to count. A half month often has only one pass per
+   orbit track, too few to split; it then uses the median noise floor of the windows that
+   could be split.
+
+1. **Leave out vegetation.** Metal and structures change both polarizations: VV, which
+   responds to corners such as vehicle sides and walls, and VH. Growing crops, harvest, and
+   forest change mostly VH. A group of changed pixels whose VV change is less than 10% of its
+   VH change doesn't count, and the report lists it as vegetation-like change.
 
 1. **Form zones.** pixel-patrol merges the significant changes of all months into numbered
    zones. For each zone, it records when the zone first changed, when the change was
@@ -356,16 +384,42 @@ following steps.
    Because the zone is always compared with its own surroundings in the same image,
    differences in season, snow, and light cancel out.
 
-1. **Reach a verdict.** pixel-patrol reports a *build-up* when all of the following are
-   true for at least two consecutive months:
+1. **Follow large objects pass by pass.** Single vehicles and aircraft cover a few pixels and
+   may stay only days, too little for the monthly comparison. pixel-patrol therefore compares
+   every radar pass with the previous pass of the same orbit track, up to 25 days earlier:
 
-   - The new radar-bright area is at least 2.5 times that of a typical month.
-   - The new area is at least twice the area that disappeared in the same month.
+   - An *object* is a compact group of pixels, up to 1 hectare, whose VV backscatter is at
+     least 8 dB above its 90 m surroundings.
+   - An object that is there now, where the previous pass showed nothing brighter than 5 dB
+     above the surroundings, *arrived*. An object that was there before and is gone now
+     *left*. Objects that only got a little weaker or stronger count neither way, so
+     buildings and masts don't flicker in and out.
+   - Pass pairs whose overall backscatter shifted by more than 2 dB in VH or 1.5 dB in VV
+     are *weather-affected* (wet snow, frost, rain) and don't count.
+   - On quiet farmland and forest, about 0.4 arrivals or departures happen by chance per
+     square kilometer and pass pair. A pass is *unusual* if its arrivals or departures are
+     far above what its orbit track usually shows in this area: at least 6, very unlikely
+     at the usual rate, and 1.5 times more than the busiest normal passes. This way the
+     routine traffic of a road, a town, or an airfield isn't reported every time.
+
+1. **Reach a verdict.** A window is an *arrival window* when all of the following are true:
+
+   - The new radar-bright area is at least 2.5 times that of a typical window.
+   - The new area is at least twice the area that disappeared in the same window.
    - The new area is at least 2 hectares, or 10% of a small area.
 
-   With the `previous_month` baseline, something that arrives and stays only appears as new
-   in one month. In that case, one such month also counts if the new area doesn't
-   disappear later.
+   A *removal window* is the same with new and disappeared area swapped. A window where both
+   much appeared and much disappeared means that things *moved around*. pixel-patrol then
+   decides, strongest first:
+
+   - **BUILD-UP DETECTED**: at least two consecutive arrival windows.
+   - **POSSIBLE BUILD-UP DETECTED**: a single arrival window whose new area stays, or that
+     is the last window.
+   - **SIGNIFICANT ACTIVITY DETECTED**: a removal window; an arrival whose area disappears
+     again later (it *came and went*); a window where things moved around; or unusual
+     passes of large objects. In an area without routine traffic, a window with clearly
+     more object movements than chance also counts.
+   - **NO SIGNIFICANT ACTIVITY**: none of these.
 
 1. **Rescan if needed.** With `--sensitivity auto`, if the normal scan finds nothing,
    pixel-patrol scans again at high sensitivity. With the `previous_month` baseline, it also
@@ -384,6 +438,10 @@ following steps.
    and computes how often each position is occupied. A position occupied on most dates is
    *long-term*; others are *intermittent*. A position that both radar and optical images
    detected within a few days is *confirmed*.
+1. **Follow arrivals and departures.** As in the build-up analysis, every radar pass is
+   compared with the previous pass of the same orbit track. Aircraft come and go on any
+   airfield, so the verdict is **SIGNIFICANT ACTIVITY DETECTED** only for passes with
+   unusually many arrivals or departures.
 
 ### Limitations
 
@@ -391,6 +449,11 @@ following steps.
   appeared. It doesn't count single vehicles or identify aircraft types.
 - Wet snow, thaw, and flooding change the radar backscatter and can cause false alarms,
   especially in winter.
+- Farmland changes with the season. Ploughing, sowing, and harvest can look like new or
+  removed radar-bright area that the vegetation filter doesn't catch. Use
+  `--baseline previous_year` for areas with fields, and check the optical images.
+- Roads, railways, and towns have traffic. The object analysis treats regular traffic as
+  routine, but unusual traffic, such as harvest machinery, is reported as activity.
 - There is no ground truth. Always check the zone images in the report.
 
 ## Add a model
@@ -637,7 +700,7 @@ checkpoint, and call it from `load_detector` in `analysis/change.py`.
 | `src/pixel_patrol/pipeline.py` | One run from download to report. |
 | `src/pixel_patrol/settings.py` | openEO connection and credentials. |
 | `src/pixel_patrol/data/` | The AOI, time windows, downloads with cache, and image stacks. |
-| `src/pixel_patrol/analysis/` | The change detector interface, radar and optical helpers, build-up analysis, verdict, and airfield analysis. |
+| `src/pixel_patrol/analysis/` | The change detector interface, radar and optical helpers, the activity (build-up) analysis, object movements, the verdict, and the airfield analysis. |
 | `src/pixel_patrol/ml/` | The contrastive SAR encoder and the `pixel-patrol-train` command. |
 | `src/pixel_patrol/report/` | Figures, the location map, and the HTML reports. |
 | `src/pixel_patrol/web/` | The web interface and its API (`pixel-patrol-web`). |

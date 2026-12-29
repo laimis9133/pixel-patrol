@@ -2,10 +2,12 @@
 
 Each analysis has a request type and a ``run_*`` function:
 
-* :class:`BuildupRequest` and :func:`run_buildup`: month-by-month build-up of structures
-  and vehicles (Sentinel-1 change, Sentinel-2 confirmation).
+* :class:`BuildupRequest` and :func:`run_buildup`: activity window by window (months or
+  half months): build-up of structures and vehicles, removals, and moving objects
+  (Sentinel-1 change and object tracking, Sentinel-2 confirmation).
 * :class:`AirfieldRequest` and :func:`run_airfield`: aircraft-sized objects on airfield
-  hard surfaces, optionally compared with a reference period.
+  hard surfaces, their arrivals and departures, optionally compared with a reference
+  period.
 
 Outputs go to ``<output_dir>/<aoi name>/<run name>/``: ``report.html``, ``result.json`` and
 ``summary.txt``. Downloads are cached in ``<output_dir>/<aoi name>/raw/``.
@@ -18,19 +20,31 @@ import logging
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from pixel_patrol.analysis import airfield, buildup
 from pixel_patrol.analysis.change import CLASSIC, Sensitivity, load_detector, model_problem
+from pixel_patrol.analysis.objects import ObjectActivity, analyse_objects
+from pixel_patrol.analysis.verdict import decide_object_verdict
 from pixel_patrol.data.aoi import AOI
 from pixel_patrol.data.sentinel import SentinelClient
 from pixel_patrol.data.stack import ImageStack
-from pixel_patrol.data.timeline import TimeWindow, month_windows, quarter_windows
+from pixel_patrol.data.timeline import (
+    CADENCES,
+    Cadence,
+    TimeWindow,
+    month_windows,
+    quarter_windows,
+    study_windows,
+)
 from pixel_patrol.report import airfield as airfield_report
 from pixel_patrol.report import buildup as buildup_report
+from pixel_patrol.report import movement as movement_report
 from pixel_patrol.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -40,6 +54,7 @@ FIRST_DATA_DATE = date(2015, 7, 1)
 # Radar filters need surroundings: download the AOI plus this margin.
 CONTEXT_M = 300.0
 MAX_PARALLEL_DOWNLOADS = 3  # openEO limits concurrent requests per account
+OBJECT_LEAD_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -53,16 +68,18 @@ class RunResult:
 
 @dataclass(frozen=True)
 class BuildupRequest:
-    """A month-by-month build-up check.
+    """An activity and build-up check, window by window.
 
     Attributes:
         aoi: Area to analyse.
-        start: Any day of the first month.
-        end: Any day of the last month.
-        baseline: What each month is compared with.
+        start: Any day of the first window.
+        end: Any day of the last window.
+        baseline: What each window is compared with.
         scan: Sensitivity: ``"normal"``, ``"high"``, or ``"auto"`` (normal, and high if
             nothing is found).
         model: ``"classic"``, ``"learned"`` (the bundled model) or the path of a checkpoint.
+        cadence: Window length: ``"month"`` or ``"half-month"`` (faster change).
+        objects: Also follow large objects (vehicles, aircraft) pass by pass.
     """
 
     aoi: AOI
@@ -71,14 +88,19 @@ class BuildupRequest:
     baseline: buildup.Baseline = "previous_month"
     scan: buildup.ScanMode = "auto"
     model: str = CLASSIC
+    cadence: Cadence = "month"
+    objects: bool = True
 
     def __post_init__(self) -> None:
         _check_period(self.start, self.end)
-        months = month_windows(self.start, self.end)
+        if self.cadence not in CADENCES:
+            raise ValueError(f"Unknown cadence {self.cadence!r}")
+        months = self.months
         if self.baseline not in buildup.BASELINES:
             raise ValueError(f"Unknown baseline {self.baseline!r}")
         if self.baseline != "previous_year" and len(months) < 2:
-            raise ValueError("Pick at least two months: the first month is the baseline")
+            unit = "months" if self.cadence == "month" else "windows"
+            raise ValueError(f"Pick at least two {unit}: the first one is the baseline")
         if buildup.data_start(months, self.baseline) < FIRST_DATA_DATE:
             raise ValueError(f"Sentinel data starts in {FIRST_DATA_DATE:%B %Y}")
         problem = model_problem(self.model)
@@ -87,8 +109,8 @@ class BuildupRequest:
 
     @property
     def months(self) -> list[TimeWindow]:
-        """The study months."""
-        return month_windows(self.start, self.end)
+        """The study windows (calendar months by default)."""
+        return study_windows(self.start, self.end, self.cadence)
 
 
 @dataclass(frozen=True)
@@ -155,8 +177,9 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
 
     region = aoi.raster_mask(s1.x, s1.y, s1.crs)
     log.info("The AOI covers %d of %d x %d pixels", region.sum(), *region.shape)
+    objects = _object_activity(s1, region, months) if request.objects else None
     result = buildup.analyse_with_fallback(
-        s1, s2, months, detector, request.baseline, region, request.scan
+        s1, s2, months, detector, request.baseline, region, request.scan, objects
     )
 
     inputs = [
@@ -164,14 +187,15 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
         f"Sentinel-2: {len(s2.dates)} scenes {s2.dates[0]}..{s2.dates[-1]}",
     ]
     figures = buildup_report.make_figures(result, s1, s2, aoi.geometry.bounds)
+    unit = "month" if result.is_monthly else "half month"
     subtitle = (
-        f"{months[0].start:%B %Y} – {months[-1].start:%B %Y}, each month vs. "
+        f"{months[0].label()} – {months[-1].label()}, each {unit} vs. "
         f"{buildup_report.compared_with(result)}"
         + (" (high-sensitivity rescan)" if result.verdict.low_confidence else "")
         + f" · detector: {detector.name}"
     )
     report = buildup_report.write_report(
-        out_dir, f"Build-up check: {aoi.name}", subtitle, result, figures, inputs
+        out_dir, f"Activity check: {aoi.name}", subtitle, result, figures, inputs
     )
     summary = "\n".join(
         [result.verdict.headline, *(f" - {line}" for line in result.verdict.lines)]
@@ -180,10 +204,23 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
     return RunResult(summary, report, out_dir)
 
 
+def _object_activity(
+    s1: ImageStack, region: np.ndarray, windows: list[TimeWindow]
+) -> ObjectActivity | None:
+    # A month before the first window: its first passes need something to compare with.
+    recent = s1.subset(
+        TimeWindow(windows[0].start - timedelta(days=OBJECT_LEAD_DAYS), windows[-1].end)
+    )
+    log.info("Following large objects over %d passes", len(recent.dates))
+    return analyse_objects(recent, region, windows)
+
+
 def _buildup_run_name(request: BuildupRequest, detector_name: str) -> str:
     parts = ["buildup", f"{request.start:%Y-%m}", f"{request.end:%Y-%m}"]
     if request.baseline != "previous_year":
         parts.append(request.baseline)
+    if request.cadence != "month":
+        parts.append(request.cadence)
     if request.scan != "auto":
         parts.append(request.scan)
     if detector_name != CLASSIC:
@@ -212,6 +249,9 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
     sensitivity: Sensitivity = "high" if request.sensitivity == "high" else "normal"
     params = airfield.AirfieldParams.for_sensitivity(sensitivity)
     now = airfield.detect_objects(now_s2, now_s1, params)
+    region = aoi.raster_mask(now_s1.x, now_s1.y, now_s1.crs)
+    movements = _object_activity(now_s1, region, month_windows(period.start, period.end))
+    verdict = decide_object_verdict(movements)
     month_count = max(1, round(period.days / 30))
     activity = airfield.activity_by_window(
         now, period.end, [m for m in (1, 2, 3, 6, 12) if m <= month_count]
@@ -224,7 +264,14 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
         reference_s1 = stacks[3].align_to(now_s2)
         earlier = airfield.detect_objects(reference_s2, reference_s1, params)
         comparison = airfield.compare_periods(earlier, now)
-    summary = airfield.summary_text(now, period, activity, comparison, reference)
+    summary = "\n".join(
+        [
+            verdict.headline,
+            *(f" - {line}" for line in verdict.lines),
+            "",
+            airfield.summary_text(now, period, activity, comparison, reference),
+        ]
+    )
 
     title = f"{aoi.name}: objects on hard surfaces {period}"
     labels = (str(reference), str(period)) if reference is not None else ("", str(period))
@@ -236,8 +283,28 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
         f"Sentinel-1 {period}: {len(now_s1.dates)} passes",
     ]
     subtitle = str(period) + (f"  (reference {reference})" if reference else "")
+    movement_figures = (
+        (
+            movement_report.figure_object_timeline(movements),
+            movement_report.figure_object_map(movements, now_s1, region)
+            if movements.moves
+            else None,
+        )
+        if movements is not None
+        else (None, None)
+    )
     report = airfield_report.write_report(
-        out_dir, f"pixel-patrol: {aoi.name}", subtitle, summary, now, activity, figures, inputs
+        out_dir,
+        f"pixel-patrol: {aoi.name}",
+        subtitle,
+        summary,
+        now,
+        activity,
+        figures,
+        inputs,
+        verdict,
+        movements,
+        movement_figures,
     )
     data = {
         "aoi": aoi.name,
@@ -248,6 +315,8 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
         "detections": now.to_dict(),
         "reference_detections": earlier.to_dict() if earlier else None,
         "comparison": asdict(comparison) if comparison else None,
+        "verdict": verdict.to_dict(),
+        "objects": movements.to_dict() if movements else None,
     }
     _write_outputs(out_dir, summary, data)
     return RunResult(summary, report, out_dir)

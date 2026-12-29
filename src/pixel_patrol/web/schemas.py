@@ -110,12 +110,13 @@ class PatrolParams(BaseModel):
 
 
 class BuildupParams(BaseModel):
-    """Month-by-month build-up check from ``from_month`` to ``to_month`` (YYYY-MM)."""
+    """Activity and build-up check from ``from_month`` to ``to_month`` (YYYY-MM)."""
 
     mode: Literal["buildup"] = "buildup"
     from_month: str
     to_month: str
     baseline: Literal["previous_month", "first_month", "previous_year"] = "previous_month"
+    cadence: Literal["month", "half-month"] = "month"
     fallback: bool = True  # nothing found: rescan with high sensitivity
     model: Literal["classic", "learned"] = "classic"  # never a path: requests are untrusted
 
@@ -134,7 +135,7 @@ class BuildupParams(BaseModel):
         first, last = _first_day(self.from_month), _first_day(self.to_month)
         if self.baseline == "previous_year":  # the year before must have data too
             _check_date(first - relativedelta(years=1))
-        elif first == last:
+        elif first == last and self.cadence == "month":
             raise ValueError("pick at least two months: the first month is the baseline")
         if len(month_windows(first, last)) > MAX_BUILDUP_MONTHS:
             raise ValueError(f"build-up checks are limited to {MAX_BUILDUP_MONTHS} months")
@@ -195,6 +196,7 @@ def job_spec(params: PatrolParams | BuildupParams) -> JobSpec:
             "start": params.from_month,
             "end": params.to_month,
             "baseline": params.baseline,
+            "cadence": params.cadence,
             "scan": "auto" if params.fallback else "normal",
             "model": params.model,
         }
@@ -218,6 +220,7 @@ def to_pipeline_request(
             baseline=options["baseline"],
             scan=options["scan"],
             model=options.get("model", CLASSIC),  # jobs saved before 0.3.0 have no model
+            cadence=options.get("cadence", "month"),  # nor jobs saved before 0.4.0
         )
     if analysis == "airfield":
         period = TimeWindow(parse_date(options["start"]), parse_date(options["end"]))
@@ -243,11 +246,13 @@ def describe(analysis: str, options: dict[str, Any]) -> list[str]:
 
     first, last = _first_day(options["start"]), _first_day(options["end"])
     baseline = options["baseline"]
+    unit = "half month" if options.get("cadence", "month") == "half-month" else "month"
+    first_window = options["start"] if unit == "month" else f"the first half of {options['start']}"
     how = {
-        "previous_month": f"Month after month: {options['start']} is the baseline, then each "
-        "month vs. the one before",
-        "first_month": f"Each month vs. {options['start']} (cumulative change)",
-        "previous_year": "Each month vs. the same month one year earlier",
+        "previous_month": f"{unit.capitalize()} after {unit}: {first_window} is the baseline, "
+        f"then each {unit} vs. the one before",
+        "first_month": f"Each {unit} vs. {first_window} (cumulative change)",
+        "previous_year": f"Each {unit} vs. the same {unit} one year earlier",
     }[baseline]
     download_from = first - relativedelta(years=1) if baseline == "previous_year" else first
     lines = [
@@ -255,6 +260,7 @@ def describe(analysis: str, options: dict[str, Any]) -> list[str]:
         how,
         f"Downloads {download_from:%Y-%m} → {options['end']}, with 300 m of surroundings "
         "for context",
+        "Also follows large objects (vehicles, aircraft) pass by pass",
     ]
     classic = options.get("model", CLASSIC) == CLASSIC
     lines.append(f"Detector: {'classic (radar difference)' if classic else 'trained model'}")

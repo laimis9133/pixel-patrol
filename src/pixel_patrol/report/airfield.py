@@ -15,8 +15,10 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 
 from pixel_patrol.analysis.airfield import AirfieldResult, Sensor, WindowActivity
+from pixel_patrol.analysis.objects import ObjectActivity
+from pixel_patrol.analysis.verdict import Verdict
 from pixel_patrol.data.stack import ImageStack
-from pixel_patrol.report import style
+from pixel_patrol.report import movement, style
 
 KIND_COLOURS = {"long-term": "#ff3b30", "intermittent": "#ffcc00"}
 
@@ -265,8 +267,14 @@ def write_report(
     activity: list[WindowActivity],
     figures: AirfieldFigures,
     inputs: list[str],
+    verdict: Verdict | None = None,
+    movements: ObjectActivity | None = None,
+    movement_figures: tuple[bytes | None, bytes | None] = (None, None),
 ) -> Path:
-    """Write ``report.html`` and return its path."""
+    """Write ``report.html`` and return its path.
+
+    ``movement_figures`` are the object timeline and map of :mod:`.movement`.
+    """
     spots = result.spots
     key_numbers = [
         ("parking positions with objects", str(len(spots))),
@@ -280,7 +288,8 @@ def write_report(
         )
     activity_rows = [asdict(window) for window in activity]
     spot_rows = [{**asdict(spot), "sensors": "+".join(spot.sensors)} for spot in spots[:60]]
-    sections = [
+    sections = [movement.verdict_html(verdict)] if verdict is not None else []
+    sections += [
         style.kpis(key_numbers),
         style.card("Summary", f"<pre>{html.escape(summary)}</pre>"),
         style.card("Where objects are parked", style.img(figures.overview)),
@@ -304,6 +313,18 @@ def write_report(
         ),
         style.card("Latest acquisitions", style.img(figures.gallery)),
     ]
+    if movements is not None:
+        timeline, where = movement_figures
+        sections.append(
+            style.card(
+                "Arrivals and departures, pass by pass",
+                movement.explanation_html(movements)
+                + style.img(timeline)
+                + movement.window_table(movements)
+                + style.img(where)
+                + movement.hotspot_table(movements),
+            )
+        )
     if figures.comparison:
         sections.append(style.card("Then vs now", style.img(figures.comparison)))
     sections += [

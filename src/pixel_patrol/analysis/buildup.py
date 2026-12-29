@@ -1,7 +1,10 @@
-"""Month-by-month build-up analysis: radar finds new structures, optical images confirm.
+"""Activity analysis, window by window: radar finds change, optical images confirm.
 
-For every study month the Sentinel-1 passes are compared with a baseline period (see
-:data:`BASELINES`) by a change detector (:mod:`pixel_patrol.analysis.change`):
+The study period is cut into windows: calendar months, or half months for faster change
+(:func:`pixel_patrol.data.timeline.study_windows`). The code and the reports call them
+"months" when they are months. For every window the Sentinel-1 passes are compared with a
+baseline period (see :data:`BASELINES`) by a change detector
+(:mod:`pixel_patrol.analysis.change`):
 
 1. **Significant change.** Pixels above the detector threshold are grouped into clusters.
    A cluster only counts if it is larger than the month's *noise floor*: the largest
@@ -11,8 +14,11 @@ For every study month the Sentinel-1 passes are compared with a baseline period 
    one place can be followed through time (appears, peaks, leaves).
 3. **Optical check.** For each month a zone is active, the clearest Sentinel-2 scene is
    compared with the scenes before the zone became active (:mod:`.optical`).
-4. **Verdict.** A build-up is a sustained, one-sided increase well above the normal
-   month-to-month background (:mod:`.verdict`).
+4. **Objects.** Separately, large objects such as vehicles and aircraft are followed pass by
+   pass (:mod:`.objects`): they are too small and too short-lived for the area change.
+5. **Verdict.** What kind of activity, if any: a sustained build-up, new area that may be a
+   build-up, or other significant activity such as removals and moving objects
+   (:mod:`.verdict`).
 
 With ``scan="auto"`` an area where nothing is found is scanned again at high sensitivity
 (:func:`analyse_with_fallback`).
@@ -37,6 +43,7 @@ from pixel_patrol.analysis.change import (
     noise_change,
     noise_floor_ha,
 )
+from pixel_patrol.analysis.objects import ObjectActivity
 from pixel_patrol.analysis.optical import OpticalCheck, OpticalParams, OpticalStatus, check_zone
 from pixel_patrol.analysis.verdict import Verdict, decide_verdict
 from pixel_patrol.data.stack import ImageStack
@@ -71,6 +78,9 @@ class BuildupParams:
         background_factor: ... and at least this many times the typical month.
         buildup_min_share: For small AOIs ``buildup_min_ha`` is capped at this share of the
             AOI area, otherwise it could never be reached.
+        min_vv_share: A change cluster counts only if its mean VV change is at least this
+            share of its mean VH change (same direction). Metal and structures reflect
+            strongly in VV; crops growing, harvest and forest change mostly VH.
         noise_margin_m: None measures the noise floor over the whole download (strict).
             A distance measures it only within the AOI grown by that much: the largest
             chance cluster grows with the area searched, so this is fairer for a small AOI.
@@ -86,6 +96,7 @@ class BuildupParams:
     buildup_min_months: int = 2
     background_factor: float = 2.5
     buildup_min_share: float = 0.1
+    min_vv_share: float = 0.1
     noise_margin_m: float | None = None
     optical: OpticalParams = field(default_factory=OpticalParams)
 
@@ -124,6 +135,7 @@ class MonthChange:
         removed_ha: Area of ``removed``.
         threshold_ha: Smallest cluster that counted this month (noise floor based).
         noise_ha: Noise floor of the baseline and of the month.
+        vegetation_ha: Significant change left out as vegetation-like (VH only).
     """
 
     month: TimeWindow
@@ -136,6 +148,7 @@ class MonthChange:
     removed_ha: float | None = None
     threshold_ha: float | None = None
     noise_ha: list[float] = field(default_factory=list)
+    vegetation_ha: float | None = None
 
     @property
     def compared(self) -> bool:
@@ -145,13 +158,14 @@ class MonthChange:
     def to_dict(self) -> dict[str, Any]:
         """JSON-friendly summary."""
         return {
-            "month": self.month.start.strftime("%Y-%m"),
+            "month": self.month.key,
             "baseline": self.is_baseline,
             "passes": list(self.passes),
             "new_ha": self.new_ha,
             "removed_ha": self.removed_ha,
             "threshold_ha": self.threshold_ha,
             "noise_ha": self.noise_ha,
+            "vegetation_ha": self.vegetation_ha,
         }
 
 
@@ -160,7 +174,7 @@ class ZoneMonth:
     """One zone in one month.
 
     Attributes:
-        month: First day of the month.
+        month: First day of the month (window).
         active: Changed significantly this month; None if the month was not compared.
         share: Share of the zone that changed significantly.
         vh_db: Mean VH change over the zone, in dB.
@@ -174,6 +188,7 @@ class ZoneMonth:
     vh_db: float = 0.0
     vv_db: float = 0.0
     optical: OpticalCheck | None = None
+    key: str = ""  # the window's key, e.g. "2021-03"
 
 
 @dataclass
@@ -232,6 +247,12 @@ class Zone:
             if month.optical is not None and month.optical.status == OpticalStatus.CONFIRMED
         ]
 
+    def _label(self, day: date | None) -> str | None:
+        """The key of the window starting on ``day``, e.g. ``2021-03``."""
+        if day is None:
+            return None
+        return next((m.key for m in self.months if m.month == day and m.key), _month_label(day))
+
     @property
     def optical_tested(self) -> int:
         """Number of active months that had clear optical images."""
@@ -245,10 +266,10 @@ class Zone:
             "area_ha": self.area_ha,
             "lat": self.lat,
             "lon": self.lon,
-            "first": _month_label(self.first),
-            "peak": _month_label(self.peak),
+            "first": self._label(self.first),
+            "peak": self._label(self.peak),
             "peak_vh_db": self.peak_vh_db,
-            "last": _month_label(self.last),
+            "last": self._label(self.last),
             "months_active": self.active_months,
             "still_there_at_end": self.still_there_at_end,
             "optical_confirmed_months": len(self.optical_confirmed),
@@ -283,6 +304,7 @@ class BuildupResult:
         verdict: Conclusion and explanation.
         region: AOI mask on the grid (None: the whole grid).
         scans: The scans run to get this result (see :func:`analyse_with_fallback`).
+        objects: Movements of large objects (None: not analysed).
     """
 
     months: list[TimeWindow]
@@ -296,6 +318,12 @@ class BuildupResult:
     verdict: Verdict
     region: np.ndarray | None = None
     scans: list[Scan] = field(default_factory=list)
+    objects: ObjectActivity | None = None
+
+    @property
+    def is_monthly(self) -> bool:
+        """Whether the study windows are calendar months."""
+        return all(window.is_month for window in self.months)
 
     @property
     def found_activity(self) -> bool:
@@ -314,8 +342,10 @@ class BuildupResult:
             "threshold": self.threshold,
             "verdict": self.verdict.to_dict(),
             "months": [change.to_dict() for change in self.month_changes],
+            "cadence": "month" if self.is_monthly else "half-month",
             "zones": [zone.to_dict() for zone in self.zones],
             "scans": [asdict(scan) for scan in self.scans],
+            "objects": self.objects.to_dict() if self.objects is not None else None,
         }
 
 
@@ -388,8 +418,13 @@ def compare_month(
     threshold: float,
     params: BuildupParams,
     cache: ChangeCache,
+    fallback_noise_ha: float | None = None,
 ) -> MonthChange:
-    """Significant radar change of one month compared with its baseline passes."""
+    """Significant radar change of one month compared with its baseline passes.
+
+    ``fallback_noise_ha`` stands in for the noise floor when neither period has enough
+    passes to measure it (a short window with one pass per orbit track).
+    """
     if reference is None:
         return MonthChange(month, (len(now.dates), len(now.dates)), is_baseline=True)
     passes = (len(reference.dates), len(now.dates))
@@ -399,16 +434,17 @@ def compare_month(
     change = cache.change(reference, now, grid.valid)
     if grid.report is not None:
         change = change.restricted_to(grid.report)
-    noise = []
-    for stack in (reference, now):
-        noise_map = cache.noise(stack)
-        if noise_map is not None:
-            noise.append(noise_floor_ha(noise_map, threshold, grid.pixel_area_ha, grid.noise))
+    measured = (_noise_ha(cache, stack, threshold, grid) for stack in (reference, now))
+    noise = [n for n in measured if n is not None]
+    if not noise and fallback_noise_ha is not None:
+        noise = [fallback_noise_ha]
     min_cluster_ha = max([params.min_significant_ha, *(1.1 * n for n in noise)])
 
     area = grid.pixel_area_ha
     new = radar.clusters_at_least(change.increased(threshold), min_cluster_ha, area)
     removed = radar.clusters_at_least(change.decreased(threshold), min_cluster_ha, area)
+    new, vegetation_new = drop_vegetation_like(new, change, 1, params.min_vv_share)
+    removed, vegetation_removed = drop_vegetation_like(removed, change, -1, params.min_vv_share)
     return MonthChange(
         month,
         passes,
@@ -419,7 +455,55 @@ def compare_month(
         removed_ha=round(float(removed.sum() * area), 2),
         threshold_ha=round(min_cluster_ha, 2),
         noise_ha=noise,
+        vegetation_ha=round(float((vegetation_new.sum() + vegetation_removed.sum()) * area), 2),
     )
+
+
+def drop_vegetation_like(
+    mask: np.ndarray, change: ChangeMap, sign: int, min_vv_share: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Split change clusters into structure-like ones and vegetation-like ones.
+
+    A cluster is vegetation-like if VH changed in the cluster's direction but VV changed by
+    less than ``min_vv_share`` of that. Returns ``(kept, vegetation_like)``.
+    """
+    dropped = np.zeros_like(mask)
+    if min_vv_share <= 0 or not mask.any():
+        return mask, dropped
+    labels, count = ndimage.label(mask, radar.EIGHT_NEIGHBOURS)
+    index = np.arange(1, count + 1)
+    vv = sign * np.asarray(ndimage.mean(change.vv_db, labels, index))
+    vh = sign * np.asarray(ndimage.mean(change.vh_db, labels, index))
+    vegetation = index[(vh > 0) & (vv < min_vv_share * vh)]
+    if len(vegetation) == 0:
+        return mask, dropped
+    dropped = np.isin(labels, vegetation)
+    return mask & ~dropped, dropped
+
+
+def _noise_ha(
+    cache: ChangeCache, stack: ImageStack | None, threshold: float, grid: _Grid
+) -> float | None:
+    """Noise floor of one period, or None if it has too few passes to measure it."""
+    if stack is None or not stack.dates:
+        return None
+    noise_map = cache.noise(stack)
+    if noise_map is None:
+        return None
+    return noise_floor_ha(noise_map, threshold, grid.pixel_area_ha, grid.noise)
+
+
+def typical_noise_ha(
+    stacks: list[ImageStack | None], threshold: float, grid: _Grid, cache: ChangeCache
+) -> float | None:
+    """Median noise floor of the periods where it can be measured (None: nowhere).
+
+    Half-month windows often hold one pass per orbit track, too few to split into halves.
+    The windows that do have two passes per track show how large chance clusters get at
+    this pass count, so their median stands in for the others.
+    """
+    measured = [n for n in (_noise_ha(cache, s, threshold, grid) for s in stacks) if n is not None]
+    return float(np.median(measured)) if measured else None
 
 
 # ---------------------------------------------------------------------- zones
@@ -447,7 +531,7 @@ def zone_month(
 ) -> ZoneMonth:
     """How the zone changed in one month (without the optical check)."""
     if change.change is None:
-        return ZoneMonth(change.month.start, active=None)
+        return ZoneMonth(change.month.start, active=None, key=change.month.key)
     significant = change.new if kind == "more" else change.removed
     assert significant is not None
     share = float(significant[zone].mean())
@@ -460,6 +544,7 @@ def zone_month(
         share=round(share, 2),
         vh_db=round(vh_db, 1),
         vv_db=round(float(change.change.vv_db[zone].mean()), 1),
+        key=change.month.key,
     )
 
 
@@ -558,8 +643,9 @@ def analyse(
     baseline: Baseline = "previous_month",
     region: np.ndarray | None = None,
     cache: ChangeCache | None = None,
+    objects: ObjectActivity | None = None,
 ) -> BuildupResult:
-    """Run one build-up scan.
+    """Run one scan.
 
     Args:
         s1: Sentinel-1 passes covering the study months and their baselines.
@@ -571,6 +657,8 @@ def analyse(
         region: ``(H, W)`` AOI mask. Pass it when the data includes surroundings of the
             AOI (filters need them); only change inside the AOI is reported.
         cache: Change maps from an earlier scan with the same detector.
+        objects: Movements of large objects (:func:`.objects.analyse_objects`), which the
+            verdict takes into account.
     """
     params = params or BuildupParams()
     cache = cache or ChangeCache(detector)
@@ -582,8 +670,9 @@ def analyse(
         for window in reference_windows(months, baseline)
     ]
     grid, params = _prepare_grid(now, references, detector, params, region, s1.pixel_area_ha)
+    fallback = typical_noise_ha([*now, *references], threshold, grid, cache)
     changes = [
-        compare_month(month, current, reference, grid, threshold, params, cache)
+        compare_month(month, current, reference, grid, threshold, params, cache, fallback)
         for month, current, reference in zip(months, now, references, strict=True)
     ]
 
@@ -603,7 +692,9 @@ def analyse(
     if s2 is not None:
         _check_optical(zones, s2, months, baseline, params.optical)
 
-    verdict = decide_verdict(months, changes, zones, params, baseline, BASELINES[baseline])
+    verdict = decide_verdict(
+        months, changes, zones, params, baseline, compared_with(baseline, months), objects
+    )
     return BuildupResult(
         months=months,
         baseline=baseline,
@@ -615,6 +706,7 @@ def analyse(
         zones=zones,
         verdict=verdict,
         region=grid.report,
+        objects=objects,
     )
 
 
@@ -652,6 +744,7 @@ def analyse_with_fallback(
     baseline: Baseline = "previous_month",
     region: np.ndarray | None = None,
     scan: ScanMode = "auto",
+    objects: ObjectActivity | None = None,
 ) -> BuildupResult:
     """Scan at the requested sensitivity; with ``"auto"``, rescan when nothing is found.
 
@@ -674,7 +767,7 @@ def analyse_with_fallback(
     results: list[BuildupResult] = []
     for sensitivity, scan_baseline in plan:
         params = BuildupParams.for_sensitivity(sensitivity)
-        result = analyse(s1, s2, months, detector, params, scan_baseline, region, cache)
+        result = analyse(s1, s2, months, detector, params, scan_baseline, region, cache, objects)
         scans.append(
             Scan(sensitivity, scan_baseline, result.found_activity, result.verdict.headline)
         )
@@ -702,9 +795,20 @@ def _scan_description(sensitivity: Sensitivity, detector: ChangeDetector) -> str
 
 def _baseline_description(baseline: Baseline, months: list[TimeWindow] | None = None) -> str:
     if baseline == "first_month":
-        first = f"{months[0].start:%B %Y}" if months else "the first month"
+        first = months[0].label() if months else "the first month"
         return f"cumulative vs. {first}"
-    return f"vs. {BASELINES[baseline]}"
+    return f"vs. {compared_with(baseline, months)}"
+
+
+def compared_with(baseline: Baseline, months: list[TimeWindow] | None = None) -> str:
+    """The baseline in words, e.g. "the previous month" or "the previous half month"."""
+    if months and not months[0].is_month:
+        return {
+            "previous_month": "the previous half month",
+            "first_month": "the first half month",
+            "previous_year": "the same half month a year earlier",
+        }[baseline]
+    return BASELINES[baseline]
 
 
 def _nothing_found_line(scans: list[Scan], detector: ChangeDetector) -> str:

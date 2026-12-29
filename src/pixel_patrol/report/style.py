@@ -23,6 +23,7 @@ from pixel_patrol.data.stack import ImageStack
 
 BACKGROUND, CARD, TEXT, MUTED, LINE = "#0f1115", "#181b22", "#e6e6e6", "#9aa0a6", "#2e333d"
 INCREASE_COLOUR, DECREASE_COLOUR = "#d62728", "#1f77b4"
+ARRIVAL_COLOUR, DEPARTURE_COLOUR = "#2ca02c", "#e377c2"
 
 # Figures are made with matplotlib.figure.Figure, not pyplot: no GUI backend and no global
 # figure registry, so they can be drawn from the web server's worker thread.
@@ -59,6 +60,8 @@ td,th{border:1px solid #2e333d;padding:3px 8px;text-align:right} th{background:#
 .verdict.yes{background:#3a1d1f;border:2px solid #d62728}
 .verdict.no{background:#17301c;border:2px solid #2ca02c}
 .verdict.maybe{background:#33290f;border:2px solid #ffcc00}
+.verdict.possible{background:#36200f;border:2px solid #ff7f0e}
+.verdict.activity{background:#2f2410;border:2px solid #f0a020}
 .verdict h2{margin-top:0} .verdict li{margin:.3em 0}
 .scans{font-size:.9em;color:#9aa0a6} .scans td{padding:.1em .8em .1em 0;text-align:left;border:0}
 .zone{border-left:6px solid #888;padding-left:1em;margin:1.5em 0}
