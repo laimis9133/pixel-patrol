@@ -256,15 +256,26 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
     tasks: list[DownloadTask] = []
     for window in windows:
         tasks += [partial(client.fetch_s2, aoi, window), partial(client.fetch_s1, aoi, window)]
+    # Radar of the year before: the usual level and traffic of large objects.
+    history_start = max(period.start - timedelta(days=OBJECT_LEAD_DAYS), FIRST_DATA_DATE)
+    history = (
+        TimeWindow(history_start, period.start - timedelta(days=1))
+        if history_start < period.start
+        else None
+    )
+    if history is not None:
+        tasks.append(partial(client.fetch_s1, aoi, history))
     stacks = _download_all(tasks)
     now_s2 = stacks[0].drop_empty()
     now_s1 = stacks[1].align_to(now_s2)
+    history_s1 = stacks[-1].align_to(now_s2) if history is not None else None
 
     sensitivity: Sensitivity = "high" if request.sensitivity == "high" else "normal"
     params = airfield.AirfieldParams.for_sensitivity(sensitivity)
     now = airfield.detect_objects(now_s2, now_s1, params)
     region = aoi.raster_mask(now_s1.x, now_s1.y, now_s1.crs)
-    movements = _object_activity(now_s1, region, month_windows(period.start, period.end))
+    followed = ImageStack.concat([history_s1, now_s1]) if history_s1 is not None else now_s1
+    movements = _object_activity(followed, region, month_windows(period.start, period.end))
     verdict = decide_object_verdict(movements)
     month_count = max(1, round(period.days / 30))
     activity = airfield.activity_by_window(
@@ -278,14 +289,8 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
         reference_s1 = stacks[3].align_to(now_s2)
         earlier = airfield.detect_objects(reference_s2, reference_s1, params)
         comparison = airfield.compare_periods(earlier, now)
-    summary = "\n".join(
-        [
-            verdict.headline,
-            *(f" - {line}" for line in verdict.lines),
-            "",
-            airfield.summary_text(now, period, activity, comparison, reference),
-        ]
-    )
+    numbers = airfield.summary_text(now, period, activity, comparison, reference)
+    summary = "\n".join([verdict.headline, *(f" - {line}" for line in verdict.lines), "", numbers])
 
     title = f"{aoi.name}: objects on hard surfaces {period}"
     labels = (str(reference), str(period)) if reference is not None else ("", str(period))
@@ -296,7 +301,11 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
         f"Sentinel-2 {period}: {len(now_s2.dates)} dates",
         f"Sentinel-1 {period}: {len(now_s1.dates)} passes",
     ]
-    subtitle = str(period) + (f"  (reference {reference})" if reference else "")
+    subtitle = f"{period.start:%-d %b %Y} – {period.end:%-d %b %Y}" + (
+        f", compared with {reference.start:%-d %b %Y} – {reference.end:%-d %b %Y}"
+        if reference
+        else ""
+    )
     movement_figures = (
         (
             movement_report.figure_object_timeline(movements),
@@ -309,9 +318,9 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
     )
     report = airfield_report.write_report(
         out_dir,
-        f"pixel-patrol: {aoi.name}",
+        f"Airfield check: {aoi.name}",
         subtitle,
-        summary,
+        numbers,
         now,
         activity,
         figures,

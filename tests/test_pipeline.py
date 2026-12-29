@@ -127,6 +127,7 @@ def test_airfield_run_writes_report(geojson, tmp_path):
     result = json.loads((run_dir / "result.json").read_text())
     assert result["reference"] == "2023-01-01..2023-03-31"
     assert result["verdict"]["level"] in ("activity", "none")
+    assert result["objects"]["passes"][0]["date"] < "2024-01-01"  # a year of history
     assert "Arrivals and departures" in (run_dir / "report.html").read_text()
 
 

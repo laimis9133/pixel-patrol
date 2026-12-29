@@ -10,4 +10,4 @@ The package is organised in the order data flows through it:
 * :mod:`pixel_patrol.cli`: the ``pixel-patrol`` command.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

@@ -183,3 +183,13 @@ def test_weather_echo_does_not_spread():
     result = analyse_objects(scene(present, weather={10: -4.0}), everywhere(), WINDOWS)
     assert result.passes[14].weather and not result.passes[16].weather
     assert result.passes[16].arrived >= 6 and result.passes[20].left >= 6
+
+
+def test_no_objects_along_the_edge_of_the_data():
+    """Outside the area there is no data; its edge must not look like a row of objects."""
+    stack = scene({})
+    data = stack.data.copy() * 12.6  # a bright scene (about -4 dB), like rough terrain
+    data[:, :, 35:, :] = np.nan  # the download ends here
+    edged = replace(stack, data=data)
+    result = analyse_objects(edged, everywhere(), WINDOWS)
+    assert max(p.objects for p in result.passes) <= 1
