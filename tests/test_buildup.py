@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 import numpy as np
@@ -265,3 +265,36 @@ def test_noise_floor_stands_in_for_windows_too_short_to_split():
     assert typical is not None and typical >= 0
     one_pass = s1.select([0])
     assert buildup.typical_noise_ha([one_pass], 4.0, grid, cache) is None
+
+
+def three_years_with_a_visit() -> ImageStack:
+    """2019-2021 every 6 days (one track); equipment present on 12, 18 and 24 March 2021.
+
+    March's halves alternate passes (6, 18, 30 / 12, 24), so they differ by the equipment
+    itself: March's own noise floor is as large as the visit.
+    """
+    visit = (step(date(2021, 3, 9), 9.0, date(2021, 3, 27)), slice(27, 43), slice(27, 43))
+    return radar_stack(every(6, date(2019, 1, 4), 150), (H, W), [visit], seed=5)
+
+
+def test_history_noise_floor_keeps_a_visit_from_hiding_itself():
+    s1 = three_years_with_a_visit()
+    alone = replace(buildup.BuildupParams(), noise_history_years=0)
+    hidden = buildup.analyse(s1, None, MONTHS, CLASSIC, alone)
+    assert hidden.month_changes[2].new_ha == 0 and hidden.month_changes[2].threshold_ha > 2.5
+
+    result = buildup.analyse(s1, None, MONTHS, CLASSIC)
+    march = result.month_changes[2]
+    assert march.noise_capped and march.threshold_ha < 1 and march.new_ha > 2
+    assert march.history_noise_ha == [0.0, 0.0]
+    assert [f.kind for f in result.verdict.findings] == ["temporary"]
+    assert buildup.history_start(MONTHS, "previous_month", 2) == date(2019, 1, 1)
+
+
+def test_matched_passes_subsamples_each_track():
+    s1 = radar_stack(every(3, date(2020, 3, 1), 10), (10, 10))
+    current = replace(s1.select([0, 1]), tracks=[(7,), (9,)])
+    history = replace(s1, tracks=[(7,), (9,)] * 5)
+    matched = buildup.matched_passes(history, current)
+    assert matched.tracks == [(7,), (9,)]
+    assert buildup.matched_passes(history.select([0]), current).tracks == [(7,)]  # 9 missing

@@ -27,6 +27,7 @@ With ``scan="auto"`` an area where nothing is found is scanned again at high sen
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any, Literal
@@ -81,6 +82,12 @@ class BuildupParams:
         min_vv_share: A change cluster counts only if its mean VV change is at least this
             share of its mean VH change (same direction). Metal and structures reflect
             strongly in VV; crops growing, harvest and forest change mostly VH.
+        noise_history_years: Also measure the noise floor of each window in the same calendar
+            window this many years earlier (0: don't). Real change inside a window, such as
+            a build-up in mid-month, makes its two halves differ and inflates its own noise
+            floor; the same season in earlier years is a fair reference without it.
+        noise_history_factor: A window's noise floor counts at most this many times its
+            historical noise floor.
         noise_margin_m: None measures the noise floor over the whole download (strict).
             A distance measures it only within the AOI grown by that much: the largest
             chance cluster grows with the area searched, so this is fairer for a small AOI.
@@ -97,6 +104,8 @@ class BuildupParams:
     background_factor: float = 2.5
     buildup_min_share: float = 0.1
     min_vv_share: float = 0.1
+    noise_history_years: int = 2
+    noise_history_factor: float = 2.0
     noise_margin_m: float | None = None
     optical: OpticalParams = field(default_factory=OpticalParams)
 
@@ -136,6 +145,10 @@ class MonthChange:
         threshold_ha: Smallest cluster that counted this month (noise floor based).
         noise_ha: Noise floor of the baseline and of the month.
         vegetation_ha: Significant change left out as vegetation-like (VH only).
+        history_noise_ha: Noise floor of the baseline and of the month in the same windows of
+            earlier years (None where there were too few passes).
+        noise_capped: A noise floor was capped at its history (see
+            ``BuildupParams.noise_history_factor``).
     """
 
     month: TimeWindow
@@ -149,6 +162,8 @@ class MonthChange:
     threshold_ha: float | None = None
     noise_ha: list[float] = field(default_factory=list)
     vegetation_ha: float | None = None
+    history_noise_ha: list[float | None] = field(default_factory=list)
+    noise_capped: bool = False
 
     @property
     def compared(self) -> bool:
@@ -166,6 +181,8 @@ class MonthChange:
             "threshold_ha": self.threshold_ha,
             "noise_ha": self.noise_ha,
             "vegetation_ha": self.vegetation_ha,
+            "history_noise_ha": self.history_noise_ha,
+            "noise_capped": self.noise_capped,
         }
 
 
@@ -362,10 +379,15 @@ def reference_windows(months: list[TimeWindow], baseline: Baseline) -> list[Time
 
 
 def data_start(months: list[TimeWindow], baseline: Baseline) -> date:
-    """First day that has to be downloaded."""
+    """First day that has to be compared (see :func:`history_start` for the noise floor)."""
     if baseline == "previous_year":
         return months[0].previous_year().start
     return months[0].start
+
+
+def history_start(months: list[TimeWindow], baseline: Baseline, years: int) -> date:
+    """First day of radar data that the noise floor of earlier years needs."""
+    return data_start(months, baseline) - relativedelta(years=years)
 
 
 # ---------------------------------------------------------------------- radar per month
@@ -419,11 +441,24 @@ def compare_month(
     params: BuildupParams,
     cache: ChangeCache,
     fallback_noise_ha: float | None = None,
+    history_noise_ha: Sequence[float | None] = (),
 ) -> MonthChange:
     """Significant radar change of one month compared with its baseline passes.
 
-    ``fallback_noise_ha`` stands in for the noise floor when neither period has enough
-    passes to measure it (a short window with one pass per orbit track).
+    Args:
+        month: The study window.
+        now: Its passes.
+        reference: The baseline passes (None: the window is the baseline).
+        grid: Masks shared by all windows.
+        threshold: Detector threshold.
+        params: Thresholds of the analysis.
+        cache: Change maps and noise maps computed so far.
+        history_noise_ha: Noise floors of the baseline and of the month measured in the
+            same windows of earlier years (:func:`historical_noise_ha`). Each caps the
+            period's own noise floor, and stands in for it when the period has too few
+            passes to split.
+        fallback_noise_ha: The median noise floor of the analysis, for when no noise floor
+            can be measured at all (short windows with one pass per orbit track).
     """
     if reference is None:
         return MonthChange(month, (len(now.dates), len(now.dates)), is_baseline=True)
@@ -434,8 +469,18 @@ def compare_month(
     change = cache.change(reference, now, grid.valid)
     if grid.report is not None:
         change = change.restricted_to(grid.report)
-    measured = (_noise_ha(cache, stack, threshold, grid) for stack in (reference, now))
-    noise = [n for n in measured if n is not None]
+    history = list(history_noise_ha) or [None, None]
+    noise, capped = [], False
+    for stack, past in zip((reference, now), history, strict=True):
+        value = _noise_ha(cache, stack, threshold, grid)
+        if past is not None:
+            cap = params.noise_history_factor * max(past, params.min_significant_ha)
+            if value is None:
+                value = past
+            elif value > cap:
+                value, capped = cap, True
+        if value is not None:
+            noise.append(value)
     if not noise and fallback_noise_ha is not None:
         noise = [fallback_noise_ha]
     min_cluster_ha = max([params.min_significant_ha, *(1.1 * n for n in noise)])
@@ -456,6 +501,8 @@ def compare_month(
         threshold_ha=round(min_cluster_ha, 2),
         noise_ha=noise,
         vegetation_ha=round(float((vegetation_new.sum() + vegetation_removed.sum()) * area), 2),
+        history_noise_ha=history,
+        noise_capped=capped,
     )
 
 
@@ -491,6 +538,49 @@ def _noise_ha(
     if noise_map is None:
         return None
     return noise_floor_ha(noise_map, threshold, grid.pixel_area_ha, grid.noise)
+
+
+def matched_passes(history: ImageStack, current: ImageStack) -> ImageStack:
+    """The passes of ``history`` with as many per orbit track as ``current`` has.
+
+    The noise floor depends on the number of passes, and the constellation changed over the
+    years (Sentinel-1B was lost in December 2021), so earlier years are subsampled to match.
+    Tracks with too few passes in ``history`` are left out.
+    """
+    current_tracks = radar.pass_tracks(current)
+    history_tracks = radar.pass_tracks(history)
+    keep: list[int] = []
+    for track in sorted(set(current_tracks)):
+        wanted = current_tracks.count(track)
+        indices = [i for i, t in enumerate(history_tracks) if t == track]
+        if len(indices) >= wanted:
+            chosen = np.linspace(0, len(indices) - 1, wanted).round().astype(int)
+            keep += [indices[c] for c in chosen]
+    return history.select(sorted(keep))
+
+
+def historical_noise_ha(
+    s1: ImageStack,
+    window: TimeWindow | None,
+    current: ImageStack | None,
+    years: int,
+    threshold: float,
+    grid: _Grid,
+    cache: ChangeCache,
+) -> float | None:
+    """Median noise floor of ``window`` in the ``years`` years before (None: unknown).
+
+    Each earlier year is measured with the same passes per orbit track as ``current``.
+    """
+    if window is None or current is None or not current.dates:
+        return None
+    values = []
+    for k in range(1, years + 1):
+        past = matched_passes(s1.subset(window.years_earlier(k)), current)
+        value = _noise_ha(cache, past, threshold, grid) if len(past.dates) >= 4 else None
+        if value is not None:
+            values.append(value)
+    return float(np.median(values)) if values else None
 
 
 def typical_noise_ha(
@@ -671,9 +761,25 @@ def analyse(
     ]
     grid, params = _prepare_grid(now, references, detector, params, region, s1.pixel_area_ha)
     fallback = typical_noise_ha([*now, *references], threshold, grid, cache)
+    years = params.noise_history_years
     changes = [
-        compare_month(month, current, reference, grid, threshold, params, cache, fallback)
-        for month, current, reference in zip(months, now, references, strict=True)
+        compare_month(
+            month,
+            current,
+            reference,
+            grid,
+            threshold,
+            params,
+            cache,
+            fallback,
+            [
+                historical_noise_ha(s1, ref_window, reference, years, threshold, grid, cache),
+                historical_noise_ha(s1, month, current, years, threshold, grid, cache),
+            ],
+        )
+        for month, current, reference, ref_window in zip(
+            months, now, references, reference_windows(months, baseline), strict=True
+        )
     ]
 
     zones = []

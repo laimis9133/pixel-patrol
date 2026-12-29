@@ -16,7 +16,10 @@ instead:
    structures and speckle from flickering in and out.
 3. **Weather.** Wet snow, frost and rain change the backscatter of the whole scene, and with
    it which reflectors stand out. A pass pair whose overall level shifted by more than
-   ``weather_vh_db`` (VH) or ``weather_vv_db`` (VV) is *weather-affected* and not counted.
+   ``weather_vh_db`` (VH) or ``weather_vv_db`` (VV) is *weather-affected* and not counted,
+   unless its change is one-sided (mostly arrivals, or mostly departures) and another orbit
+   track saw the same one-sided change within ``corroborate_days``: weather makes reflectors
+   flicker both ways, a convoy arriving looks the same from every angle.
    Pairs more than ``max_gap_days`` apart, and days that merge passes of several orbits, are
    not compared either.
 4. **Significance.** Chance arrivals and departures happen at a low, roughly constant rate
@@ -84,6 +87,10 @@ class ObjectParams:
         weather_vh_db: A pass pair is weather-affected if the median VH backscatter of the
             area changed by more than this ...
         weather_vv_db: ... or the median VV backscatter by more than this.
+        corroborate_days: A weather-affected pair still counts if another track saw the
+            same one-sided change within this many days ...
+        one_sided: ... where one-sided means at least ``unusual_min`` arrivals (departures)
+            and this many times as many as departures (arrivals).
     """
 
     contrast_db: float = 8.0
@@ -104,6 +111,8 @@ class ObjectParams:
     max_gap_days: int = 25
     weather_vh_db: float = 2.0
     weather_vv_db: float = 1.5
+    corroborate_days: int = 7
+    one_sided: float = 2.0
 
 
 @dataclass
@@ -149,6 +158,8 @@ class PassObjects:
         left: Objects that left since then.
         unusual: Arrivals or departures far above the track's usual rate.
         weather: The pair is weather-affected; its movements don't count.
+        corroborated: Weather-affected, but kept: another track saw the same one-sided
+            change.
         usual_arrived: Median arrivals of the track's other pass pairs.
         usual_left: Median departures of the track's other pass pairs.
     """
@@ -162,6 +173,7 @@ class PassObjects:
     left: int | None = None
     unusual: bool = False
     weather: bool = False
+    corroborated: bool = False
     usual_arrived: float | None = None
     usual_left: float | None = None
 
@@ -316,6 +328,7 @@ class ObjectActivity:
                     "left": p.left,
                     "unusual": p.unusual,
                     "weather": p.weather,
+                    "corroborated": p.corroborated,
                     "usual_arrived": p.usual_arrived,
                     "usual_left": p.usual_left,
                 }
@@ -468,14 +481,16 @@ def analyse_objects(
     )
 
     passes: list[PassObjects] = []
-    moves: list[Move] = []
+    moves_of: dict[int, list[Move]] = {}
     for indices in by_track.values():
         for position, index in enumerate(indices):
             earlier = indices[position - 1] if position > 0 else None
             record, pass_moves = _follow(scene, index, earlier, params)
             passes.append(record)
-            moves += pass_moves
+            moves_of[id(record)] = pass_moves
     passes.sort(key=lambda p: p.date)
+    _corroborate(passes, params)
+    moves = [m for p in passes if not p.weather for m in moves_of[id(p)]]
     moves.sort(key=lambda m: (m.date, m.kind))
 
     area_km2 = float(region.sum() * s1.pixel_area_ha / 100)
@@ -520,8 +535,6 @@ def _follow(
     arrived = _changed_objects(labels, count, now, before, scene.fixed, params)
     left = _changed_objects(*scene.found[earlier], before, now, scene.fixed, params)
     record.arrived, record.left = len(arrived), len(left)
-    if record.weather:
-        return record, []
     moves = []
     for kind, objects in (("arrived", arrived), ("left", left)):
         for row, col, area, peak_db in objects:
@@ -541,6 +554,33 @@ def _follow(
                 )
             )
     return record, moves
+
+
+def _direction(record: PassObjects, params: ObjectParams) -> int:
+    """+1 for a one-sided arrival, -1 for a one-sided departure, 0 otherwise."""
+    arrived, left = record.arrived or 0, record.left or 0
+    if arrived >= params.unusual_min and arrived >= params.one_sided * max(left, 1):
+        return 1
+    if left >= params.unusual_min and left >= params.one_sided * max(arrived, 1):
+        return -1
+    return 0
+
+
+def _corroborate(passes: list[PassObjects], params: ObjectParams) -> None:
+    """Keep weather-affected pairs whose one-sided change another track confirms."""
+    directions = {id(p): _direction(p, params) for p in passes if p.arrived is not None}
+    for record in passes:
+        direction = directions.get(id(record), 0)
+        if not record.weather or direction == 0:
+            continue
+        for other in passes:
+            if (
+                other.track != record.track
+                and directions.get(id(other), 0) == direction
+                and abs((other.date - record.date).days) <= params.corroborate_days
+            ):
+                record.weather, record.corroborated = False, True
+                break
 
 
 def _levels(s1: ImageStack, index: int, region: np.ndarray) -> tuple[float, float]:
