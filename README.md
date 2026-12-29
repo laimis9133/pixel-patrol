@@ -363,9 +363,15 @@ calendar months by default, or half months with `--cadence half-month`.
    alternating within each orbit track. Nothing real changes between the halves of one
    month, so any "change" between them comes from speckle and weather. The largest group of
    changed pixels between the halves is the month's *noise floor*. A real change must cover
-   a larger area than the noise floor to count. A half month often has only one pass per
-   orbit track, too few to split; it then uses the median noise floor of the windows that
-   could be split.
+   a larger area than the noise floor to count.
+
+   Something that happens inside the month, such as equipment that arrives in mid-month,
+   also makes the halves differ and would raise the month's own bar. pixel-patrol therefore
+   also measures the noise floor of the same month one and two years earlier, with the same
+   number of passes per orbit track, and caps the month's noise floor at twice that. A half
+   month often has only one pass per orbit track, too few to split; it then uses the noise
+   floor of earlier years, or the median noise floor of the windows that could be split.
+   For this, pixel-patrol downloads radar images from two years before the study period.
 
 1. **Leave out vegetation.** Metal and structures change both polarizations: VV, which
    responds to corners such as vehicle sides and walls, and VH. Growing crops, harvest, and
@@ -395,7 +401,11 @@ calendar months by default, or half months with `--cadence half-month`.
      *left*. Objects that only got a little weaker or stronger count neither way, so
      buildings and masts don't flicker in and out.
    - Pass pairs whose overall backscatter shifted by more than 2 dB in VH or 1.5 dB in VV
-     are *weather-affected* (wet snow, frost, rain) and don't count.
+     are *weather-affected* (wet snow, frost, rain) and don't count. Weather makes
+     reflectors flicker both ways; a convoy arriving looks the same from every angle. So a
+     weather-affected pair still counts if its change is one-sided (at least 6 arrivals or
+     departures, and twice as many as the other way) and another orbit track saw the same
+     within 7 days.
    - On quiet farmland and forest, about 0.4 arrivals or departures happen by chance per
      square kilometer and pass pair. A pass is *unusual* if its arrivals or departures are
      far above what its orbit track usually shows in this area: at least 6, very unlikely
@@ -453,10 +463,8 @@ calendar months by default, or half months with `--cadence half-month`.
   removed radar-bright area that the vegetation filter doesn't catch. The
   `previous_year` baseline doesn't remove this: crop rotation makes fields differ from year
   to year as well. Check the optical images of zones in fields.
-- A fast change inside one month can hide itself. The noise floor compares the two halves
-  of a month's passes, so equipment that arrives in mid-month makes the halves differ and
-  raises that month's bar for what counts. Large, short-lived build-ups can then show only
-  in the pass-by-pass object analysis.
+- Before mid-2017 there are no two earlier years of radar data, so early months rely on
+  their own noise floor, which a fast change inside the month can raise.
 - Roads, railways, and towns have traffic. The object analysis treats regular traffic as
   routine, but unusual traffic, such as harvest machinery, is reported as activity.
 - There is no ground truth. Always check the zone images in the report.

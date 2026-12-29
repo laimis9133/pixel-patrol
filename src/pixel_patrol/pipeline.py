@@ -162,18 +162,27 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
     # One request per quarter: small enough for openEO, and reusable by later runs.
     first_day = buildup.data_start(months, request.baseline)
     quarters = quarter_windows(first_day, months[-1].end)
+    # Radar also for the noise floor of the same windows in earlier years.
+    years = buildup.BuildupParams().noise_history_years
+    radar_from = max(buildup.history_start(months, request.baseline, years), FIRST_DATA_DATE)
+    radar_quarters = quarter_windows(radar_from, months[-1].end)
     context = aoi.buffered(CONTEXT_M)
     client = SentinelClient(settings.openeo, _cache_directory(settings, aoi))
-    log.info("Downloading %d quarters of Sentinel-1 and -2 for %s", len(quarters), aoi.name)
-    radar_tasks = [partial(client.fetch_s1, context, quarter) for quarter in quarters]
+    log.info(
+        "Downloading %d quarters of Sentinel-1 and %d of Sentinel-2 for %s",
+        len(radar_quarters),
+        len(quarters),
+        aoi.name,
+    )
+    radar_tasks = [partial(client.fetch_s1, context, quarter) for quarter in radar_quarters]
     # Optical: keep cloudy scenes and snow; only the clearest view of each month is used.
     optical_tasks = [
         partial(client.fetch_s2, context, quarter, max_cloud_cover=100, mask_snow=False)
         for quarter in quarters
     ]
     stacks = _download_all(radar_tasks + optical_tasks)
-    s1 = ImageStack.concat(stacks[: len(quarters)])
-    s2 = ImageStack.concat(stacks[len(quarters) :]).align_to(s1)
+    s1 = ImageStack.concat(stacks[: len(radar_quarters)])
+    s2 = ImageStack.concat(stacks[len(radar_quarters) :]).align_to(s1)
 
     region = aoi.raster_mask(s1.x, s1.y, s1.crs)
     log.info("The AOI covers %d of %d x %d pixels", region.sum(), *region.shape)
@@ -182,8 +191,11 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
         s1, s2, months, detector, request.baseline, region, request.scan, objects
     )
 
+    compared = s1.subset(TimeWindow(first_day, months[-1].end))
+    earlier = len(s1.dates) - len(compared.dates)
     inputs = [
-        f"Sentinel-1: {len(s1.dates)} passes {s1.dates[0]}..{s1.dates[-1]}",
+        f"Sentinel-1: {len(compared.dates)} passes {compared.dates[0]}..{compared.dates[-1]}"
+        + (f" (and {earlier} earlier passes for the noise floor)" if earlier else ""),
         f"Sentinel-2: {len(s2.dates)} scenes {s2.dates[0]}..{s2.dates[-1]}",
     ]
     figures = buildup_report.make_figures(result, s1, s2, aoi.geometry.bounds)

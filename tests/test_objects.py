@@ -105,3 +105,21 @@ def test_quiet_area_has_no_activity():
 def test_needs_two_passes_on_a_track():
     stack = scene({})
     assert analyse_objects(stack.select([0, 1]), everywhere(), WINDOWS) is None
+
+
+def test_weather_pairs_kept_when_another_track_sees_the_same_arrival():
+    # Eight objects arrive between passes 10/11 and 12/13 on both tracks, in wet weather.
+    arrivals = [(8 + 6 * k, 30) for k in range(8)]
+    present = dict.fromkeys(range(12, 30), arrivals)
+    result = analyse_objects(scene(present, weather={12: -4.0, 13: -4.0}), everywhere(), WINDOWS)
+    pair, other = result.passes[12], result.passes[13]
+    assert pair.corroborated and other.corroborated and not pair.weather
+    assert pair.arrived >= 6 and other.arrived >= 6
+
+
+def test_weather_flicker_both_ways_stays_out():
+    # Wet weather on one track only, objects arriving and leaving alike: not corroborated.
+    before = {i: [(8 + 6 * k, 30) for k in range(4)] for i in range(0, 12)}
+    after = {i: [(8 + 6 * k, 45) for k in range(4)] for i in range(12, 30)}
+    result = analyse_objects(scene({**before, **after}, weather={12: -4.0}), everywhere(), WINDOWS)
+    assert result.passes[12].weather and not result.passes[12].corroborated

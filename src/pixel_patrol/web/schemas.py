@@ -259,7 +259,7 @@ def describe(analysis: str, options: dict[str, Any]) -> list[str]:
         f"{len(month_windows(first, last))} month(s) {options['start']} → {options['end']}",
         how,
         f"Downloads {download_from:%Y-%m} → {options['end']}, with 300 m of surroundings "
-        "for context",
+        "for context, and radar from two years earlier for the noise floor",
         "Also follows large objects (vehicles, aircraft) pass by pass",
     ]
     classic = options.get("model", CLASSIC) == CLASSIC
