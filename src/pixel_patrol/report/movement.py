@@ -39,6 +39,9 @@ TAGS: dict[str, tuple[str, str]] = {
     "relocation": ("Moved around", "#c39bff"),
     "objects": ("Objects moving", "#7ee081"),
     "unusual_objects": ("Unusual movement", "#5fd3e6"),
+    "objects_rise": ("Objects accumulating", "#ffd43b"),
+    "objects_fall": ("Objects gone", "#a5d8ff"),
+    "gradual": ("Gradual build-up", "#ff8787"),
 }
 
 
@@ -110,13 +113,29 @@ def figure_object_timeline(objects: ObjectActivity, max_labels: int = 4) -> byte
                 markerfacecolor="none" if weather else colour,
                 label=None if weather else label,
             )
+    for number, track in enumerate(tracks):
+        if track in objects.usual_levels:
+            usual = objects.usual_levels[track][0]
+            present.axhline(usual, color=colours(number % 10), lw=0.9, ls="--", alpha=0.6)
+    shown = False
+    for window in objects.windows:
+        if window.level_change:
+            present.axvspan(
+                date2num(window.window.start),
+                date2num(window.window.end),
+                color="#ffd43b" if window.level_change == "rise" else "#a5d8ff",
+                alpha=0.12,
+                label=None if shown else "more / fewer objects than usual",
+            )
+            shown = True
     present.set_ylabel("objects\npresent")
     present.set_ylim(bottom=0)
     present.grid(axis="y", alpha=0.25)
     present.legend(loc="upper left", fontsize=8, ncol=len(tracks) + 1)
     present.set_title(
-        "Large objects (vehicles, aircraft, equipment) on each radar pass, and how many "
-        "arrived (green) or left (pink) since the previous pass of the same orbit",
+        "Large objects (vehicles, aircraft, equipment) on each radar pass (dashed: usual level "
+        "before the period), and how many arrived (green) or left (pink) since the previous "
+        "pass of the same orbit",
         fontsize=11,
     )
 
@@ -272,7 +291,9 @@ def explanation_text(objects: ObjectActivity) -> str:
         "there before has arrived; one that was there and is gone has left. These are "
         "vehicles, aircraft, equipment or containers; one object can be several vehicles "
         "parked close together. Hollow markers: passes whose whole scene changed (wet snow, "
-        "frost, rain); their movements count only if another orbit saw the same. "
+        "frost, rain); their movements count only if another orbit saw the same. Dashed "
+        "lines: each orbit's usual number of objects before the period; shaded: windows with "
+        "clearly more (yellow) or fewer (blue) objects than usual on several passes. "
     )
     if objects.routine:
         text += (

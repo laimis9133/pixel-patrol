@@ -16,7 +16,7 @@ radar pass to the next, and writes an HTML report with maps, charts, and a verdi
 | Verdict | Meaning |
 |---|---|
 | **BUILD-UP DETECTED** | New radar-bright area (vehicles, equipment, structures) grew over two or more consecutive months. |
-| **POSSIBLE BUILD-UP DETECTED** | New radar-bright area appeared in one month and stayed, or appeared in the last month. |
+| **POSSIBLE BUILD-UP DETECTED** | New radar-bright area appeared in one month and stayed, or appeared in the last month; or it built up gradually over several months; or far more large objects than usual stand in the area. |
 | **SIGNIFICANT ACTIVITY DETECTED** | Something left or moved: radar-bright area disappeared, came and went, or moved around within the area; or large objects such as aircraft and vehicles arrived and left far more than usual. |
 | **NO SIGNIFICANT ACTIVITY** | Nothing above the area's normal level. |
 
@@ -413,7 +413,8 @@ calendar months by default, or half months with `--cadence half-month`.
      *left*. Objects that only got a little weaker or stronger count neither way, so
      buildings and masts don't flicker in and out.
    - Pass pairs whose overall backscatter shifted by more than 2 dB in VH or 1.5 dB in VV
-     are *weather-affected* (wet snow, frost, rain) and don't count. Weather makes
+     are *weather-affected* (wet snow, frost, rain) and don't count, nor does the next pair
+     on the same orbit (objects whose arrival didn't count can't leave either). Weather makes
      reflectors flicker both ways; a convoy arriving looks the same from every angle. So a
      weather-affected pair still counts if its change is one-sided (at least 6 arrivals or
      departures, and twice as many as the other way) and another orbit track saw the same
@@ -422,7 +423,18 @@ calendar months by default, or half months with `--cadence half-month`.
      square kilometer and pass pair. A pass is *unusual* if its arrivals or departures are
      far above what its orbit track usually shows in this area: at least 6, very unlikely
      at the usual rate, and 1.5 times more than the busiest normal passes. This way the
-     routine traffic of a road, a town, or an airfield isn't reported every time.
+     routine traffic of a road, a town, or an airfield isn't reported every time. A window
+     also counts when its arrivals or departures together are very unlikely given what its
+     passes usually show and clearly above chance, even if no single pass stands out.
+   - The *level* is the number of movable objects standing in the area on a pass. Each
+     orbit track's usual level comes from the year before the study period. A window has
+     *more objects than usual* (or fewer) when at least three passes, and the passes of every
+     orbit that saw the window at least twice, are at least 5 objects, 2 standard
+     deviations, and 1.5 times above (below) their usual level. Vehicles parked en masse or
+     aircraft deployed show up this way even when they arrived over many passes.
+   - An area with many movable reflectors per square kilometre, such as a town, is
+     *cluttered*, and its object evidence is weak. Clutter is judged on the year before the
+     study period, so a build-up doesn't make its own site look like a town.
 
 1. **Reach a verdict.** A window is an *arrival window* when all of the following are true:
 
@@ -436,11 +448,14 @@ calendar months by default, or half months with `--cadence half-month`.
 
    - **BUILD-UP DETECTED**: at least two consecutive arrival windows.
    - **POSSIBLE BUILD-UP DETECTED**: a single arrival window whose new area stays, or that
-     is the last window.
+     is the last window; a *gradual build-up*, where with the `previous_month` baseline two
+     or more consecutive windows each add at least 0.5 ha (and little disappears) and
+     together reach an arrival window's minimum (three or more windows reaching twice the
+     minimum count as a build-up); or more objects than usual standing in the area.
    - **SIGNIFICANT ACTIVITY DETECTED**: a removal window; an arrival whose area disappears
-     again later (it *came and went*); a window where things moved around; or unusual
-     passes of large objects. In an area without routine traffic, a window with clearly
-     more object movements than chance also counts.
+     again later (it *came and went*); a window where things moved around; unusual passes
+     or windows of large objects; or fewer objects than usual. In an area without routine
+     traffic, a window with clearly more object movements than chance also counts.
    - **NO SIGNIFICANT ACTIVITY**: none of these.
 
 1. **Rescan if needed.** With `--sensitivity auto`, if the normal scan finds nothing,

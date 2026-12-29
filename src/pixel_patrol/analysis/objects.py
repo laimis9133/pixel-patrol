@@ -16,7 +16,8 @@ instead:
    structures and speckle from flickering in and out.
 3. **Weather.** Wet snow, frost and rain change the backscatter of the whole scene, and with
    it which reflectors stand out. A pass pair whose overall level shifted by more than
-   ``weather_vh_db`` (VH) or ``weather_vv_db`` (VV) is *weather-affected* and not counted,
+   ``weather_vh_db`` (VH) or ``weather_vv_db`` (VV) is *weather-affected* and not counted, nor
+   is the next pair on the same track (the objects that arrived in bad weather can't leave),
    unless its change is one-sided (mostly arrivals, or mostly departures) and another orbit
    track saw the same one-sided change within ``corroborate_days``: weather makes reflectors
    flicker both ways, a convoy arriving looks the same from every angle.
@@ -30,7 +31,12 @@ instead:
    about a hundred pass pairs, so one unusual pass can be chance: a window is *strong*
    evidence only with two unusual passes, or if its arrivals or departures together are
    very unlikely (``strong_p``). In a *cluttered* area, such as a town with hundreds of
-   reflectors, no evidence is strong.
+   reflectors, no evidence is strong. Clutter is judged on the passes *before* the study
+   period, so a build-up does not make its own site look like a town.
+5. **Level.** How many movable objects stand in the area on each pass, against the same orbit
+   track's usual level before the study period. Many objects that stay (vehicles parked en
+   masse, aircraft deployed) or the place emptying out shows as a *rise* or *fall* of the level
+   on several passes and orbits, even when the arrivals are spread over many passes.
 
 At 10 m per pixel an object is "something large and metallic", not a vehicle type, and one
 blob may be several vehicles parked close together.
@@ -53,6 +59,7 @@ from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.data.timeline import TimeWindow
 
 MoveKind = Literal["arrived", "left"]
+MAD_TO_SIGMA = 1.4826  # median absolute deviation to standard deviation (normal noise)
 Day = date  # for annotations in classes that have a field called "date"
 
 
@@ -83,6 +90,14 @@ class ObjectParams:
             with probability below this, given what its passes usually show (Poisson).
         clutter_per_km2: An area with more movable objects per pass and square kilometre
             than this (median) is cluttered: towns, ports, depots.
+        level_min_objects: A pass is above (below) its track's usual level if it has at
+            least this many objects more (fewer) ...
+        level_sigma: ... and this many robust standard deviations of the track's history ...
+        level_factor: ... and this many times as many (few) objects as usual.
+        level_min_history: A track needs this many history passes to know its usual level.
+        level_min_passes: A window rises (falls) if at least this many passes, at least half
+            of its passes with a known level, and passes of every track that has a usual level
+            and at least two passes in the window (up to two tracks) are above (below).
         max_gap_days: Compare a pass only with a previous pass at most this many days old.
         weather_vh_db: A pass pair is weather-affected if the median VH backscatter of the
             area changed by more than this ...
@@ -108,6 +123,11 @@ class ObjectParams:
     unusual_min: int = 6
     strong_p: float = 0.001
     clutter_per_km2: float = 5.0
+    level_min_objects: int = 5
+    level_sigma: float = 2.0
+    level_factor: float = 1.5
+    level_min_history: int = 4
+    level_min_passes: int = 3
     max_gap_days: int = 25
     weather_vh_db: float = 2.0
     weather_vv_db: float = 1.5
@@ -202,6 +222,10 @@ class WindowMoves:
         surprise: Probability of this many arrivals (or departures, whichever is less
             likely) given what the window's passes usually show (Poisson).
         strong: Strong evidence: two unusual passes, or ``surprise`` below ``strong_p``.
+        level: Mean number of movable objects per pass (passes with a known usual level).
+        usual_level: Mean usual level of the same passes' orbit tracks, before the period.
+        level_change: ``"rise"`` or ``"fall"`` against the usual level, or None.
+        level_passes: Passes above (below) their usual level.
     """
 
     window: TimeWindow
@@ -216,6 +240,10 @@ class WindowMoves:
     usual: float = 0.0
     surprise: float = 1.0
     strong: bool = False
+    level: float | None = None
+    usual_level: float | None = None
+    level_change: Literal["rise", "fall"] | None = None
+    level_passes: int = 0
 
     @property
     def moves(self) -> int:
@@ -238,6 +266,10 @@ class WindowMoves:
             "usual": round(self.usual, 1),
             "surprise": float(f"{self.surprise:.2g}"),
             "strong": self.strong,
+            "level": self.level,
+            "usual_level": self.usual_level,
+            "level_change": self.level_change,
+            "level_passes": self.level_passes,
         }
 
 
@@ -283,7 +315,10 @@ class ObjectActivity:
         hotspots: Places with the most movements, busiest first.
         fixed: ``(H, W)`` pixels of fixed bright structures.
         cluttered: The area has too many reflectors for strong evidence (a town).
-        movable_per_km2: Median movable objects per pass and square kilometre.
+        movable_per_km2: Median movable objects per pass and square kilometre (before the
+            study period when there are enough passes, else over all of them).
+        usual_levels: Per orbit track, the usual number of movable objects per pass before
+            the study period and its robust standard deviation.
     """
 
     passes: list[PassObjects]
@@ -296,6 +331,7 @@ class ObjectActivity:
     fixed: np.ndarray | None = None
     cluttered: bool = False
     movable_per_km2: float = 0.0
+    usual_levels: dict[Track, tuple[float, float]] = field(default_factory=dict)
 
     @property
     def unusual_passes(self) -> list[PassObjects]:
@@ -316,6 +352,10 @@ class ObjectActivity:
             "routine_traffic": self.routine,
             "cluttered": self.cluttered,
             "movable_per_km2": round(self.movable_per_km2, 2),
+            "usual_levels": {
+                "+".join(map(str, track)): [round(level, 1), round(spread, 1)]
+                for track, (level, spread) in self.usual_levels.items()
+            },
             "windows": [window.to_dict() for window in self.windows],
             "passes": [
                 {
@@ -490,17 +530,23 @@ def analyse_objects(
             moves_of[id(record)] = pass_moves
     passes.sort(key=lambda p: p.date)
     _corroborate(passes, params)
+    _weather_echo(passes)
     moves = [m for p in passes if not p.weather for m in moves_of[id(p)]]
     moves.sort(key=lambda m: (m.date, m.kind))
 
     area_km2 = float(region.sum() * s1.pixel_area_ha / 100)
     chance = params.noise_per_km2 * area_km2
     _mark_unusual(passes, params)
-    density = float(np.median([p.movable for p in passes])) / max(area_km2, 0.01)
+    start = min((w.start for w in windows), default=passes[-1].date)
+    history = [p for p in passes if p.date < start and not p.weather]
+    reference = history if len(history) >= 2 * params.level_min_history else passes
+    density = float(np.median([p.movable for p in reference])) / max(area_km2, 0.01)
     cluttered = density > params.clutter_per_km2
+    track_levels = usual_levels(history, params)
     window_moves = [_window_moves(window, passes, chance, params) for window in windows]
-    if cluttered:
-        for window in window_moves:
+    for window in window_moves:
+        _window_level(window, passes, track_levels, params)
+        if cluttered:
             window.strong = False
     return ObjectActivity(
         passes=passes,
@@ -513,6 +559,7 @@ def analyse_objects(
         fixed=scene.fixed,
         cluttered=cluttered,
         movable_per_km2=density,
+        usual_levels=track_levels,
     )
 
 
@@ -583,6 +630,21 @@ def _corroborate(passes: list[PassObjects], params: ObjectParams) -> None:
                 break
 
 
+def _weather_echo(passes: list[PassObjects]) -> None:
+    """Also leave out the pair right after a weather-affected pair on the same track.
+
+    The objects of a pass reached through a weather-affected pair are not trusted: their
+    arrival didn't count, so their departure on the next pass shouldn't either.
+    """
+    affected = {id(record) for record in passes if record.weather}  # before any echo
+    latest: dict[Track, PassObjects] = {}
+    for record in passes:  # in date order
+        before = latest.get(record.track)
+        if before is not None and id(before) in affected and record.previous == before.date:
+            record.weather = True
+        latest[record.track] = record
+
+
 def _levels(s1: ImageStack, index: int, region: np.ndarray) -> tuple[float, float]:
     """Median VV and VH backscatter of one pass over the region, in dB (weather indicator)."""
     values = []
@@ -634,6 +696,60 @@ def _mark_unusual(passes: list[PassObjects], params: ObjectParams) -> None:
                     and count > params.unusual_factor * float(np.percentile(others, 90))
                 ):
                     record.unusual = True
+
+
+def usual_levels(
+    history: list[PassObjects], params: ObjectParams
+) -> dict[Track, tuple[float, float]]:
+    """Per orbit track, the median movable objects per pass and its robust spread."""
+    by_track: dict[Track, list[int]] = {}
+    for record in history:
+        by_track.setdefault(record.track, []).append(record.movable)
+    levels = {}
+    for track, counts in by_track.items():
+        if len(counts) >= params.level_min_history:
+            values = np.array(counts, float)
+            median = float(np.median(values))
+            levels[track] = (median, MAD_TO_SIGMA * float(np.median(np.abs(values - median))))
+    return levels
+
+
+def _window_level(
+    window: WindowMoves,
+    passes: list[PassObjects],
+    levels: dict[Track, tuple[float, float]],
+    params: ObjectParams,
+) -> None:
+    """Set the window's level, usual level, and whether it rose or fell against history."""
+    known = [p for p in passes if window.window.contains(p.date) and not p.weather]
+    known = [p for p in known if p.track in levels]
+    if not known:
+        return
+    window.level = round(float(np.mean([p.movable for p in known])), 1)
+    window.usual_level = round(float(np.mean([levels[p.track][0] for p in known])), 1)
+    for change, sign in (("rise", 1), ("fall", -1)):
+        beyond = [p for p in known if _beyond(p.movable, levels[p.track], sign, params)]
+        tracks_seen = {p.track for p in known}
+        # Orbits with at least two passes here must agree (up to two of them).
+        needed = [t for t in tracks_seen if sum(1 for p in known if p.track == t) >= 2]
+        agreeing = {p.track for p in beyond}
+        if (
+            len(beyond) >= params.level_min_passes
+            and 2 * len(beyond) >= len(known)
+            and len(agreeing & set(needed)) >= min(2, len(needed))
+        ):
+            window.level_change = change  # type: ignore[assignment]
+            window.level_passes = len(beyond)
+            return
+
+
+def _beyond(count: int, level: tuple[float, float], sign: int, params: ObjectParams) -> bool:
+    """Whether a pass's object count is far above (sign 1) or below (-1) the usual level."""
+    usual, spread = level
+    margin = max(params.level_min_objects, params.level_sigma * spread)
+    if sign > 0:
+        return count >= usual + margin and count >= params.level_factor * max(usual, 1.0)
+    return count <= usual - margin and count * params.level_factor <= usual
 
 
 def _usual_per_pair(passes: list[PassObjects]) -> float:

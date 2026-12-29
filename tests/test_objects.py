@@ -123,3 +123,63 @@ def test_weather_flicker_both_ways_stays_out():
     after = {i: [(8 + 6 * k, 45) for k in range(4)] for i in range(12, 30)}
     result = analyse_objects(scene({**before, **after}, weather={12: -4.0}), everywhere(), WINDOWS)
     assert result.passes[12].weather and not result.passes[12].corroborated
+
+
+# ---------------------------------------------------------------------- level vs. history
+# January is history (passes 0-10), February and March are studied (passes 11-29).
+STUDY = month_windows(date(2026, 2, 1), date(2026, 3, 31))
+EIGHT = [(8 + 6 * k, 30) for k in range(8)]
+
+
+def test_objects_accumulating_against_history():
+    """Quiet in January; eight objects stand on both orbits from February."""
+    result = analyse_objects(scene(dict.fromkeys(range(11, 30), EIGHT)), everywhere(), STUDY)
+    february = result.windows[0]
+    assert february.level_change == "rise"
+    assert february.usual_level is not None and february.usual_level < 2
+    assert february.level is not None and february.level >= 6
+    assert february.level_passes >= 2
+
+
+def test_objects_gone_against_history():
+    """Eight objects in January and February, gone in March."""
+    result = analyse_objects(scene(dict.fromkeys(range(0, 20), EIGHT)), everywhere(), STUDY)
+    march = result.windows[1]
+    assert march.level_change == "fall"
+    assert march.usual_level is not None and march.usual_level >= 6
+    assert result.windows[0].level_change is None
+
+
+def test_quiet_area_keeps_its_level():
+    result = analyse_objects(scene({}), everywhere(), STUDY)
+    assert all(w.level_change is None for w in result.windows)
+
+
+def test_clutter_is_judged_before_the_period():
+    """A build-up fills a quiet site with objects: that does not make it a town."""
+    many = [(6 + 8 * a, 6 + 8 * b) for a in range(6) for b in range(6)]
+    result = analyse_objects(scene(dict.fromkeys(range(11, 30), many)), everywhere(), STUDY)
+    assert not result.cluttered
+    assert result.windows[0].level_change == "rise"
+
+
+def test_departures_after_a_weather_pair_do_not_count():
+    """Objects that arrived through a weather-affected pair can't leave either.
+
+    Pass 10 is wet, so the arrivals 10 -> 12 don't count; their departures 12 -> 14 don't
+    either, although passes 12 and 14 look alike.
+    """
+    present = {12: [(8 + 6 * k, 30) for k in range(8)]}
+    result = analyse_objects(scene(present, weather={10: -4.0}), everywhere(), WINDOWS)
+    arrival_pair, departure_pair = result.passes[12], result.passes[14]
+    assert arrival_pair.weather and arrival_pair.arrived >= 6
+    assert departure_pair.weather and departure_pair.left >= 6
+    assert not result.moves
+
+
+def test_weather_echo_does_not_spread():
+    """Only the pair right after a weather pair is left out, not every later one."""
+    present = {i: [(8 + 6 * k, 30) for k in range(8)] for i in (16, 18)}
+    result = analyse_objects(scene(present, weather={10: -4.0}), everywhere(), WINDOWS)
+    assert result.passes[14].weather and not result.passes[16].weather
+    assert result.passes[16].arrived >= 6 and result.passes[20].left >= 6
