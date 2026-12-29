@@ -318,10 +318,16 @@ def write_report(
         sections.append(
             style.card(
                 "Arrivals and departures, pass by pass",
-                movement.explanation_html(movements)
-                + style.img(timeline)
+                style.img(timeline)
+                + style.caption(movement.explanation_text(movements))
+                + "<details><summary>Numbers per window</summary>"
                 + movement.window_table(movements)
+                + "</details>"
                 + style.img(where)
+                + style.caption(
+                    "Green: objects that arrived; pink: objects that left. Large circles are "
+                    "unusual passes; numbers mark the busiest places, listed below."
+                )
                 + movement.hotspot_table(movements),
             )
         )

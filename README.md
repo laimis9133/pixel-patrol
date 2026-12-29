@@ -55,20 +55,22 @@ optical image, at the outlined zones.](docs/images/yelna_overview.jpg)
 
 The following figure shows close-ups of three zones. In each row, the radar images show new
 strong reflectors in 2022. The optical images show rows of objects on the snow in the same
-places, which were empty a year earlier. Optical images confirmed 7 of the 8 zones that had a
+places, which were empty a year earlier. Optical images confirmed 6 of the 8 zones that had a
 clear image while active.
 
 ![Close-ups of zones 1, 3, and 4. For each zone: radar in January 2021 and January 2022, and
 optical images from 17 January 2021 and 12 January 2022, with the zone outlined in
 red.](docs/images/yelna_zones.jpg)
 
-The following chart shows the new radar-bright area of each month, compared with the same
-month a year earlier. A normal month adds about 1.7 ha. From October 2021, the new area grows
-to 16.8 ha in January 2022.
+The following chart shows the new (red) and removed (blue) radar-bright area of each month,
+compared with the same month a year earlier. A normal month adds about 1.7 ha; a month counts
+as significant above the dashed line, and the tag above it says what was found. From October
+2021, the new area grows to 16.8 ha in January 2022.
 
 ![Bar chart of new and removed radar-bright area per month, from January 2021 to February
-2022. New area stays below 3.1 ha until September 2021, then rises to 3.7, 7.8, 10.6, and
-16.8 ha by January 2022.](docs/images/yelna_chart.png)
+2022. New area stays below 3.1 ha until September 2021, then rises to 3.7, 7.9, 13.8, and
+16.8 ha by January 2022; November to February are tagged build-up, and February 2021 is
+tagged removed.](docs/images/yelna_chart.png)
 
 pixel-patrol shows *where* new metal objects or structures appeared and *when*. At 10 m per
 pixel, it can't identify or count individual vehicles.

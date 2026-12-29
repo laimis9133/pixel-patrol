@@ -86,7 +86,7 @@ def test_buildup_run_writes_report(geojson, tmp_path, capsys):
     assert result["cadence"] == "month" and result["objects"]["passes"]
     html = (run_dir / "report.html").read_text()
     assert "POSSIBLE BUILD-UP DETECTED" in html and "data:image/png;base64" in html
-    assert "large objects arriving and leaving" in html
+    assert "Pass by pass: large objects" in html and "What happened" in html
 
 
 def test_half_month_run(geojson, tmp_path):

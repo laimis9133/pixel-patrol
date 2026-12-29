@@ -49,7 +49,8 @@ CSS = """
 body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:1200px;margin:2em auto;
 padding:0 1em;color:#e6e6e6;background:#0f1115}
 h1{margin-bottom:.1em} .sub{color:#9aa0a6;margin-top:0}
-img{max-width:100%;border:1px solid #2e333d;border-radius:4px;background:#181b22}
+img{max-width:100%;border:1px solid #2e333d;border-radius:4px;background:#181b22;
+display:block;margin:.6em auto}
 pre{background:#181b22;border:1px solid #2e333d;padding:1em;border-radius:4px;white-space:pre-wrap}
 table{border-collapse:collapse;font-size:.85em;background:#181b22}
 td,th{border:1px solid #2e333d;padding:3px 8px;text-align:right} th{background:#22262f}
@@ -63,6 +64,18 @@ td,th{border:1px solid #2e333d;padding:3px 8px;text-align:right} th{background:#
 .verdict.possible{background:#36200f;border:2px solid #ff7f0e}
 .verdict.activity{background:#2f2410;border:2px solid #f0a020}
 .verdict h2{margin-top:0} .verdict li{margin:.3em 0}
+.verdict .level{font-size:1.55em;font-weight:700;margin:0 0 .15em;letter-spacing:.01em}
+.verdict .what{font-size:1.12em;margin:0 0 .9em}
+.verdict .label{font-weight:600;margin:.6em 0 .2em;color:#c9cdd2}
+.events{list-style:none;padding:0;margin:0 0 .6em} .events li{margin:.4em 0}
+.when{display:inline-block;min-width:8.5em;color:#9aa0a6;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;border-radius:3px;padding:0 .45em;margin-right:.7em;font-size:.85em;
+font-weight:600;color:#111;min-width:9.5em;text-align:center}
+.lc{display:inline-block;color:#ffcc00;font-size:.75em;margin-left:.7em;border:1px solid #ffcc00;
+border-radius:3px;padding:0 .35em;vertical-align:middle;font-weight:500}
+.verdict details{margin:.6em 0 0;color:#c9cdd2;font-size:.92em}
+.caption{color:#9aa0a6;font-size:.9em;max-width:62em;margin:.1em auto 1.2em;text-align:center}
+.card table{margin:.6em auto}
 .scans{font-size:.9em;color:#9aa0a6} .scans td{padding:.1em .8em .1em 0;text-align:left;border:0}
 .zone{border-left:6px solid #888;padding-left:1em;margin:1.5em 0}
 details{margin:1em 0} summary{cursor:pointer;font-weight:bold}
@@ -125,6 +138,11 @@ def img(png: bytes | None) -> str:
     if not png:
         return ""
     return f'<img src="data:image/png;base64,{base64.b64encode(png).decode()}">'
+
+
+def caption(text: str) -> str:
+    """A short explanation under a figure."""
+    return f'<p class="caption">{html.escape(text)}</p>'
 
 
 def table(rows: Iterable[dict[str, Any]], columns: Sequence[str]) -> str:
