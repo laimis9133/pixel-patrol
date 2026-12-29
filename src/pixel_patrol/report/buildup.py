@@ -1,4 +1,4 @@
-"""Figures and HTML report of the build-up analysis."""
+"""Figures and HTML report of the activity (build-up) analysis."""
 
 from __future__ import annotations
 
@@ -12,10 +12,13 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 
-from pixel_patrol.analysis.buildup import BASELINES, BuildupResult, Zone
+from pixel_patrol.analysis import buildup
+from pixel_patrol.analysis.buildup import BuildupResult, Zone
 from pixel_patrol.analysis.optical import TRUE_COLOUR_BANDS, clearest_scene
+from pixel_patrol.analysis.verdict import window_flags
 from pixel_patrol.data.stack import ImageStack
-from pixel_patrol.report import style
+from pixel_patrol.data.timeline import TimeWindow
+from pixel_patrol.report import movement, style
 from pixel_patrol.report.locator import figure_locator
 
 MAX_INCREASE_STRIPS = 6
@@ -32,13 +35,15 @@ class BuildupFigures:
     zone_map: bytes
     zone_table: bytes | None
     zone_strips: dict[str, bytes]
+    object_timeline: bytes | None = None
+    object_map: bytes | None = None
 
 
 def compared_with(result: BuildupResult) -> str:
     """The baseline in words, e.g. "the previous month" or "Jan 2021"."""
     if result.baseline == "first_month":
-        return f"{result.months[0].start:%b %Y}"
-    return BASELINES[result.baseline]
+        return result.months[0].label(short=True)
+    return buildup.compared_with(result.baseline, result.months)
 
 
 def make_figures(
@@ -61,6 +66,14 @@ def make_figures(
         zone_map=figure_zone_map(base, result, title),
         zone_table=figure_zone_table(result) if result.zones else None,
         zone_strips={zone.id: figure_zone_strip(result, zone, s1, s2) for zone in strip_zones},
+        object_timeline=movement.figure_object_timeline(result.objects)
+        if result.objects
+        else None,
+        object_map=(
+            movement.figure_object_map(result.objects, s1, result.region)
+            if result.objects and result.objects.moves
+            else None
+        ),
     )
 
 
@@ -76,9 +89,16 @@ def base_scene(s2: ImageStack, result: BuildupResult) -> int:
 
 
 # ---------------------------------------------------------------------- figures
-def _month_tick(index: int, month: date) -> str:
-    """Month name, with the year on the first tick and in January."""
-    return month.strftime("%b\n%Y") if index == 0 or month.month == 1 else month.strftime("%b")
+def _month_tick(index: int, month: date | TimeWindow) -> str:
+    """Month name, with the year on the first tick and in January; days for half months."""
+    window = month if isinstance(month, TimeWindow) else None
+    day = window.start if window is not None else month
+    assert isinstance(day, date)
+    if window is not None and not window.is_month:
+        days = f"{window.start.day}–{window.end.day}"
+        year = f" {day:%Y}" if index == 0 or (day.month == 1 and day.day == 1) else ""
+        return f"{days}\n{day:%b}{year}"
+    return day.strftime("%b\n%Y") if index == 0 or day.month == 1 else day.strftime("%b")
 
 
 def figure_monthly_chart(result: BuildupResult) -> bytes:
@@ -90,6 +110,24 @@ def figure_monthly_chart(result: BuildupResult) -> bytes:
 
     figure = Figure(figsize=(13, 4.8))
     axes = figure.subplots()
+    flags = window_flags(months, result.month_changes, result.params)
+    shading = (
+        (flags["arrival"], style.INCREASE_COLOUR, "new area (arrival)"),
+        (flags["removal"], style.DECREASE_COLOUR, "removal"),
+        (flags["relocation"], "#9467bd", "moved around"),
+    )
+    for marks, colour, label in shading:
+        shown = False
+        for index, flag in enumerate(marks):
+            if flag:
+                axes.axvspan(
+                    index - 0.5,
+                    index + 0.5,
+                    color=colour,
+                    alpha=0.12,
+                    label=None if shown else f"significant: {label}",
+                )
+                shown = True
     axes.bar(
         positions,
         new,
@@ -129,11 +167,13 @@ def figure_monthly_chart(result: BuildupResult) -> bytes:
                 fontsize=9,
             )
     axes.axhline(0, color=style.TEXT, lw=0.8)
-    labels = [_month_tick(i, m.start).replace("\n", " ") for i, m in enumerate(months)]
+    labels = [_month_tick(i, m).replace("\n", " ") for i, m in enumerate(months)]
     axes.set_xticks(positions, labels, fontsize=10)
     axes.set_ylabel(f"hectares (vs. {compared_with(result)})", fontsize=10)
+    unit = "month" if result.is_monthly else "half month"
     axes.set_title(
-        "How much new metal / structure-like radar return is there each month?", fontsize=13
+        f"How much radar-bright area (metal, structures) appeared and disappeared each {unit}?",
+        fontsize=13,
     )
     axes.legend(loc="upper left", fontsize=9)
     axes.grid(axis="y", alpha=0.3)
@@ -206,7 +246,7 @@ def figure_zone_table(result: BuildupResult) -> bytes:
                     fontweight="bold",
                 )
     axes.set_xticks(
-        range(len(months)), [_month_tick(i, m.start) for i, m in enumerate(months)], fontsize=9
+        range(len(months)), [_month_tick(i, m) for i, m in enumerate(months)], fontsize=9
     )
     axes.set_yticks(range(len(result.zones)), [_zone_label(z) for z in result.zones], fontsize=9)
     axes.set_title(
@@ -250,7 +290,7 @@ def figure_zone_strip(
         radar_axes.contour(outline, [0.5], colors="red", linewidths=1)
         active = bool(zone.months[col].active)
         radar_axes.set_title(
-            f"{month.start:%b %y}" + (" ●" if active else ""),
+            month.label(short=True).replace(" 20", " ") + (" ●" if active else ""),
             fontsize=9,
             color="#ff6b6b" if active else style.TEXT,
         )
@@ -289,11 +329,32 @@ def write_report(
     inputs: list[str],
 ) -> Path:
     """Write ``report.html`` and return its path."""
+    unit = "Month by month" if result.is_monthly else "Half month by half month"
     sections = [
         _verdict_html(result),
         style.card("What is this?", _explanation_html(result)),
-        style.card("Month by month", style.img(figures.chart)),
+        style.card(f"{unit}: radar-bright area", style.img(figures.chart)),
+    ]
+    if result.objects is not None:
+        sections.append(
+            style.card(
+                "Pass by pass: large objects arriving and leaving",
+                movement.explanation_html(result.objects)
+                + style.img(figures.object_timeline)
+                + movement.window_table(result.objects),
+            )
+        )
+    sections += [
         style.card("Where", style.img(figures.locator) + style.img(figures.zone_map)),
+    ]
+    if figures.object_map is not None and result.objects is not None:
+        sections.append(
+            style.card(
+                "Where objects moved",
+                style.img(figures.object_map) + movement.hotspot_table(result.objects),
+            )
+        )
+    sections += [
         style.card("When each zone was active", style.img(figures.zone_table)),
         style.card(
             "Zones in detail (radar on top, optical below; ● = active month; "
@@ -312,8 +373,6 @@ def write_report(
 
 def _verdict_html(result: BuildupResult) -> str:
     verdict = result.verdict
-    css_class = _verdict_class(result)
-    items = "".join(f"<li>{html.escape(line)}</li>" for line in verdict.lines)
     scans = ""
     if len(result.scans) > 1:
         rows = "".join(
@@ -322,35 +381,33 @@ def _verdict_html(result: BuildupResult) -> str:
             f"<td>{'found activity' if scan.found else 'nothing'}</td></tr>"
             for number, scan in enumerate(result.scans, start=1)
         )
-        scans = f'<table class="scans">{rows}</table>'
-    return (
-        f'<div class="verdict {css_class}"><h2>{html.escape(verdict.headline)}</h2>'
-        f"<ul>{items}</ul>{scans}</div>"
-    )
-
-
-def _verdict_class(result: BuildupResult) -> str:
-    """CSS class of the verdict box: amber for low confidence, red or green otherwise."""
-    if result.verdict.low_confidence:
-        return "maybe"
-    return "yes" if result.verdict.buildup else "no"
+        scans = f'<p><b>Scans:</b></p><table class="scans">{rows}</table>'
+    return movement.verdict_html(verdict, scans)
 
 
 def _explanation_html(result: BuildupResult) -> str:
+    unit = "month" if result.is_monthly else "half month"
     how = {
-        "previous_year": "<b>the same month one year earlier</b> (same season, so snow, crops "
+        "previous_year": f"<b>the same {unit} one year earlier</b> (same season, so snow, crops "
         "and soil moisture largely cancel)",
-        "previous_month": "<b>the month before it</b>, month after month from the first month "
-        "(which is the baseline). Each bar is what changed during that month; something that "
-        "arrives and stays shows up once, when it arrives",
-        "first_month": f"<b>the first month ({result.months[0].start:%B %Y})</b>, so each bar "
+        "previous_month": f"<b>the {unit} before it</b>, {unit} after {unit} from the first "
+        f"one (which is the baseline). Each bar is what changed during that {unit}; something "
+        "that arrives and stays shows up once, when it arrives",
+        "first_month": f"<b>the first {unit} ({result.months[0].label()})</b>, so each bar "
         "is the cumulative change since then",
     }[result.baseline]
     return (
-        f"<p>Each month of the study period is compared with {how}. Radar (Sentinel-1) shows "
-        "where new strong reflectors appeared: vehicles, equipment, containers, new "
+        f"<p>Each {unit} of the study period is compared with {how}. Radar (Sentinel-1) shows "
+        "where strong reflectors appeared or disappeared: vehicles, equipment, containers, "
         "structures. Optical images (Sentinel-2) are then checked for a visible surface change "
-        "in the same place. Only changes larger than the month's own noise level are counted."
+        f"in the same place. Only changes larger than the {unit}'s own noise level count. "
+        "Separately, large single objects (vehicles, aircraft) are followed pass by pass.</p>"
+        "<p>Verdicts, strongest first: <b>BUILD-UP DETECTED</b> (new area in two or more "
+        f"consecutive {unit}s), <b>POSSIBLE BUILD-UP DETECTED</b> (new area in one {unit} that "
+        "is still there or too recent to tell), <b>SIGNIFICANT ACTIVITY DETECTED</b> (area "
+        "disappeared, came and went, or moved around; or large objects came and went far "
+        "more than usual), <b>NO SIGNIFICANT ACTIVITY</b>. <b>LOW-CONFIDENCE</b> marks "
+        "weaker evidence: a high-sensitivity rescan, one unusual pass, or a cluttered area."
         "</p>"
     )
 
@@ -394,7 +451,7 @@ def _zone_html(result: BuildupResult, zone: Zone, strip: bytes | None) -> str:
 def _details_html(result: BuildupResult, inputs: list[str]) -> str:
     rows = [
         {
-            "month": f"{c.month.start:%Y-%m}" + (" (baseline)" if c.is_baseline else ""),
+            "month": c.month.label(short=True) + (" (baseline)" if c.is_baseline else ""),
             "passes (ref/now)": "/".join(map(str, c.passes)),
             "new ha": c.new_ha,
             "removed ha": c.removed_ha,

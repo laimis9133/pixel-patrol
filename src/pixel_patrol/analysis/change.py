@@ -44,7 +44,8 @@ class ChangeMap:
         increase: Score for "more radar return than before". Above the detector threshold
             the pixel counts as changed. Units depend on the detector.
         decrease: Score for "less radar return than before", same units.
-        vv_db: Change of VV backscatter in dB (after minus before), for reports.
+        vv_db: Change of VV backscatter in dB (after minus before), for reports and to tell
+            structures (VV changes too) from vegetation (mostly VH changes).
         vh_db: Change of VH backscatter in dB. VH (cross-polarised) responds strongly to
             complex objects such as vehicles, tents and stacked material.
     """

@@ -10,9 +10,11 @@ from pixel_patrol.data.sentinel import GLOBAL_DEM_COLLECTION, _elevation_model
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.data.timeline import (
     TimeWindow,
+    half_month_windows,
     month_windows,
     parse_date,
     quarter_windows,
+    study_windows,
 )
 from pixel_patrol.settings import OpenEOSettings, read_credentials_file
 
@@ -76,6 +78,25 @@ def test_month_and_quarter_windows():
     quarters = quarter_windows(date(2020, 2, 1), date(2020, 8, 1))
     assert [q.start.month for q in quarters] == [1, 4, 7]
     assert quarters[-1].end == date(2020, 9, 30)
+
+
+def test_half_month_windows_and_labels():
+    halves = half_month_windows(date(2021, 1, 20), date(2021, 2, 10))
+    assert [(w.start, w.end) for w in halves] == [
+        (date(2021, 1, 16), date(2021, 1, 31)),
+        (date(2021, 2, 1), date(2021, 2, 15)),
+    ]
+    assert study_windows(date(2021, 1, 1), date(2021, 2, 28), "half-month")[-1].end == date(
+        2021, 2, 28
+    )
+    month = month_windows(date(2021, 3, 1), date(2021, 3, 1))[0]
+    assert month.is_month and month.key == "2021-03" and month.label() == "March 2021"
+    assert month.label(short=True) == "Mar 2021"
+    assert not halves[0].is_month and halves[0].key == "2021-01-16"
+    assert halves[0].label() == "16–31 Jan 2021"
+    assert TimeWindow(date(2021, 1, 20), date(2021, 2, 3)).label() == "20 Jan 2021 – 03 Feb 2021"
+    with pytest.raises(ValueError, match="cadence"):
+        study_windows(date(2021, 1, 1), date(2021, 2, 1), "week")  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------- credentials

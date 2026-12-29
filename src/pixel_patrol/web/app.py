@@ -37,15 +37,16 @@ STATIC_DIR = Path(__file__).parent / "static"
 MODES = [
     {
         "id": "buildup",
-        "label": "Build-up check",
-        "help": "Month by month: where do new radar-bright structures or vehicles appear? "
-        "Compare month after month, with the first month, or with a year earlier.",
+        "label": "Activity check",
+        "help": "Month by month (or half month): build-up, removals, and vehicles or aircraft "
+        "coming and going. Compare window after window, with the first one, or with a year "
+        "earlier.",
     },
     {
         "id": "patrol",
         "label": "Object patrol",
-        "help": "Aircraft-sized objects on airfield hard surfaces, optionally compared with "
-        "a reference period.",
+        "help": "Aircraft-sized objects on airfield hard surfaces and their arrivals and "
+        "departures, optionally compared with a reference period.",
     },
 ]
 DETECTORS = [

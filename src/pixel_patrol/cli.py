@@ -2,8 +2,11 @@ r"""The ``pixel-patrol`` command.
 
 Examples::
 
-    # Month by month: did new structures or vehicles appear? (Sentinel-1 + Sentinel-2)
+    # Month by month: any activity? Build-up, removals, moving vehicles or aircraft
     pixel-patrol area.geojson --start 2021-01 --end 2022-02
+
+    # Recent weeks, half month by half month (faster change)
+    pixel-patrol area.geojson --start 2026-10 --end 2026-12 --cadence half-month
 
     # Same, more sensitive, with the trained model that ships with pixel-patrol
     pixel-patrol area.geojson --start 2021-01 --end 2022-02 --sensitivity high \
@@ -32,7 +35,7 @@ from pixel_patrol import __version__
 from pixel_patrol.analysis.buildup import BASELINES, Baseline
 from pixel_patrol.analysis.change import CLASSIC
 from pixel_patrol.data.aoi import load_aoi
-from pixel_patrol.data.timeline import TimeWindow, parse_date
+from pixel_patrol.data.timeline import CADENCES, Cadence, TimeWindow, parse_date
 from pixel_patrol.pipeline import AirfieldRequest, BuildupRequest, run
 from pixel_patrol.settings import OpenEOSettings, Settings
 
@@ -59,8 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
     """Command-line options of ``pixel-patrol``."""
     parser = argparse.ArgumentParser(
         prog="pixel-patrol",
-        description="Find new structures, vehicles or aircraft in an area with Sentinel-1 "
-        "radar and Sentinel-2 optical imagery.",
+        description="Find activity in an area (build-up, removals, moving vehicles or "
+        "aircraft) with Sentinel-1 radar and Sentinel-2 optical imagery.",
         epilog="Dates are YYYY-MM-DD or YYYY-MM (a month means its first day for --start "
         "and its last day for --end).",
     )
@@ -71,8 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--analysis",
         choices=ANALYSES,
         default="buildup",
-        help="buildup: month-by-month new structures and vehicles (default); "
-        "airfield: aircraft-sized objects on hard surfaces",
+        help="buildup: activity window by window: build-up, removals and moving objects "
+        "(default); airfield: aircraft-sized objects on hard surfaces",
+    )
+    parser.add_argument(
+        "--cadence",
+        choices=CADENCES,
+        default="month",
+        help="buildup: length of the windows compared: month (default) or half-month "
+        "(faster change, noisier)",
     )
     parser.add_argument(
         "--sensitivity",
@@ -119,7 +129,13 @@ def request_from_args(args: argparse.Namespace) -> BuildupRequest | AirfieldRequ
         if baseline not in BASELINES:
             raise ValueError(f"--baseline for buildup must be one of {', '.join(BASELINES)}")
         return BuildupRequest(
-            aoi, args.start, args.end, cast(Baseline, baseline), args.sensitivity, args.model
+            aoi,
+            args.start,
+            args.end,
+            cast(Baseline, baseline),
+            args.sensitivity,
+            args.model,
+            cast(Cadence, args.cadence),
         )
 
     baseline = args.baseline or "none"
@@ -127,6 +143,8 @@ def request_from_args(args: argparse.Namespace) -> BuildupRequest | AirfieldRequ
         raise ValueError(f"--baseline for airfield must be one of {', '.join(AIRFIELD_BASELINES)}")
     if args.model != CLASSIC:
         raise ValueError("The airfield analysis has no learned model yet: use --model classic")
+    if args.cadence != "month":
+        raise ValueError("--cadence applies to the buildup analysis only")
     period = TimeWindow(args.start, args.end)
     reference = period.previous_year() if baseline == "previous_year" else None
     return AirfieldRequest(aoi, period, reference, args.sensitivity)

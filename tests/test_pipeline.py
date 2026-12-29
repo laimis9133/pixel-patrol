@@ -76,14 +76,34 @@ def test_buildup_run_writes_report(geojson, tmp_path, capsys):
     code = cli.main([str(geojson), "--start", "2021-01", "--end", "2021-05", "--output", str(out)])
     assert code == 0
     printed = capsys.readouterr().out
-    assert "BUILD-UP DETECTED" in printed
+    assert "POSSIBLE BUILD-UP DETECTED" in printed
 
     run_dir = out / "site" / "buildup_2021-01_2021-05_previous_month"
     result = json.loads((run_dir / "result.json").read_text())
-    assert result["verdict"]["buildup_months"] == ["2021-03"]
+    assert result["verdict"]["level"] == "possible_buildup"
+    assert result["verdict"]["findings"][0]["windows"] == ["2021-03-01"]
     assert result["zones"][0]["first"] == "2021-03"
+    assert result["cadence"] == "month" and result["objects"]["passes"]
     html = (run_dir / "report.html").read_text()
-    assert "BUILD-UP DETECTED" in html and "data:image/png;base64" in html
+    assert "POSSIBLE BUILD-UP DETECTED" in html and "data:image/png;base64" in html
+    assert "large objects arriving and leaving" in html
+
+
+def test_half_month_run(geojson, tmp_path):
+    out = tmp_path / "out"
+    args = [str(geojson), "--start", "2021-02", "--end", "2021-03", "--cadence", "half-month"]
+    assert cli.main([*args, "--output", str(out)]) == 0
+    run_dir = out / "site" / "buildup_2021-02_2021-03_previous_month_half-month"
+    result = json.loads((run_dir / "result.json").read_text())
+    assert result["cadence"] == "half-month"
+    assert [m["month"] for m in result["months"]] == [
+        "2021-02-01",
+        "2021-02-16",
+        "2021-03-01",
+        "2021-03-16",
+    ]
+    assert result["verdict"]["findings"][0]["windows"] == ["2021-03-01"]
+    assert "1–15 Mar 2021" in (run_dir / "report.html").read_text()
 
 
 def test_airfield_run_writes_report(geojson, tmp_path):
@@ -104,9 +124,10 @@ def test_airfield_run_writes_report(geojson, tmp_path):
     assert cli.main(args) == 0
     run_dir = out / "site" / "airfield_2024-01-01_2024-03-31_vs_2023-01-01_2023-03-31"
     assert (run_dir / "report.html").exists()
-    assert (
-        json.loads((run_dir / "result.json").read_text())["reference"] == "2023-01-01..2023-03-31"
-    )
+    result = json.loads((run_dir / "result.json").read_text())
+    assert result["reference"] == "2023-01-01..2023-03-31"
+    assert result["verdict"]["level"] in ("activity", "none")
+    assert "Arrivals and departures" in (run_dir / "report.html").read_text()
 
 
 @pytest.mark.parametrize(
@@ -137,6 +158,19 @@ def test_airfield_run_writes_report(geojson, tmp_path):
             "no learned model",
         ),
         (["--start", "January", "--end", "2021-06"], "Invalid date"),
+        (
+            [
+                "--start",
+                "2021-01",
+                "--end",
+                "2021-06",
+                "--analysis",
+                "airfield",
+                "--cadence",
+                "half-month",
+            ],
+            "buildup analysis only",
+        ),
     ],
 )
 def test_invalid_arguments_are_usage_errors(geojson, capsys, extra, message):

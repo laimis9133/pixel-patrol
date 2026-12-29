@@ -5,8 +5,13 @@ from __future__ import annotations
 import calendar
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import Literal
 
 from dateutil.relativedelta import relativedelta
+
+# How long the study windows of an analysis are.
+Cadence = Literal["month", "half-month"]
+CADENCES: tuple[Cadence, ...] = ("month", "half-month")
 
 
 @dataclass(frozen=True)
@@ -46,6 +51,24 @@ class TimeWindow:
     def previous_year(self) -> TimeWindow:
         """The same calendar window one year earlier (a seasonally matched baseline)."""
         return self.years_earlier(1)
+
+    @property
+    def is_month(self) -> bool:
+        """Whether the window is exactly one calendar month."""
+        return self == month_window(self.start)
+
+    @property
+    def key(self) -> str:
+        """Short machine-readable name: ``2021-03`` for a month, else the first day."""
+        return f"{self.start:%Y-%m}" if self.is_month else str(self.start)
+
+    def label(self, short: bool = False) -> str:
+        """Name for people: ``March 2021`` (``Mar 2021``), or ``1–15 Mar 2021``."""
+        if self.is_month:
+            return f"{self.start:%b %Y}" if short else f"{self.start:%B %Y}"
+        if (self.start.year, self.start.month) == (self.end.year, self.end.month):
+            return f"{self.start.day}–{self.end.day} {self.start:%b %Y}"
+        return f"{self.start:%d %b %Y} – {self.end:%d %b %Y}"
 
     def __str__(self) -> str:
         return f"{self.start}..{self.end}"
@@ -90,6 +113,30 @@ def month_windows(start: date, end: date) -> list[TimeWindow]:
         months.append(month_window(first_day))
         first_day += relativedelta(months=1)
     return months
+
+
+def half_month_windows(start: date, end: date) -> list[TimeWindow]:
+    """Half months (1st–15th, 16th–last day) from the one containing ``start`` to ``end``.
+
+    Sentinel-1 revisits each orbit track every 6 or 12 days, so a half month holds one to
+    three passes of every track: the shortest window in which change can still be measured
+    against speckle.
+    """
+    windows = []
+    for month in month_windows(start, end):
+        first = TimeWindow(month.start, month.start.replace(day=15))
+        second = TimeWindow(month.start.replace(day=16), month.end)
+        windows += [w for w in (first, second) if w.end >= start and w.start <= end]
+    return windows
+
+
+def study_windows(start: date, end: date, cadence: Cadence = "month") -> list[TimeWindow]:
+    """The study windows of an analysis: calendar months or half months."""
+    if cadence == "half-month":
+        return half_month_windows(start, end)
+    if cadence == "month":
+        return month_windows(start, end)
+    raise ValueError(f"Unknown cadence {cadence!r} (use one of {', '.join(CADENCES)})")
 
 
 def quarter_windows(start: date, end: date) -> list[TimeWindow]:

@@ -62,6 +62,7 @@ def test_buildup_spec_plan_and_pipeline_request():
             "start": "2021-01",
             "end": "2022-02",
             "baseline": "previous_month",
+            "cadence": "month",
             "scan": "auto",
             "model": "classic",
         },
@@ -72,7 +73,7 @@ def test_buildup_spec_plan_and_pipeline_request():
 
     request = to_pipeline_request(analysis, options, load_aoi(SQUARE))
     assert isinstance(request, BuildupRequest)
-    assert request.model == "classic"
+    assert request.model == "classic" and request.cadence == "month"
     old_job = {key: value for key, value in options.items() if key != "model"}  # before 0.3.0
     assert to_pipeline_request(analysis, old_job, load_aoi(SQUARE)) == request
     assert request.end == date(2022, 2, 28) and len(request.months) == 14
@@ -89,6 +90,22 @@ def test_buildup_spec_plan_and_pipeline_request():
     analysis, options = job_spec(params)
     assert options["scan"] == "normal"
     assert describe(analysis, options)[2].startswith("Downloads 2020-01")
+
+
+def test_half_month_buildup_spec():
+    params = req(
+        {
+            "mode": "buildup",
+            "from_month": "2026-12",
+            "to_month": "2026-12",
+            "cadence": "half-month",
+        }
+    ).params
+    analysis, options = job_spec(params)
+    assert options["cadence"] == "half-month"
+    assert "Half month after half month" in describe(analysis, options)[1]
+    request = to_pipeline_request(analysis, options, load_aoi(SQUARE))
+    assert isinstance(request, BuildupRequest) and len(request.months) == 2
 
 
 def test_airfield_pipeline_request():

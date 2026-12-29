@@ -91,7 +91,7 @@ export function initForm({ meta, today, onChange }) {
     switch (mode) {
       case "buildup":
         return { mode, from_month: val("bu-from"), to_month: val("bu-to"), baseline: val("bu-baseline"),
-          fallback: $("#bu-fallback").checked, model: detector };
+          cadence: val("bu-cadence"), fallback: $("#bu-fallback").checked, model: detector };
       case "patrol": {
         const kind = val("pa-ref-kind");
         const reference = { kind };
@@ -110,6 +110,7 @@ export function initForm({ meta, today, onChange }) {
     if (p.mode === "buildup") {
       setBuildup({ from: p.from_month, to: p.to_month });
       $("#bu-baseline").value = p.baseline || "previous_year"; // requests made before the option existed
+      $("#bu-cadence").value = p.cadence || "month"; // requests made before the option existed
       $("#bu-fallback").checked = p.fallback !== false;
       setDetector(p.model || "classic");
     }

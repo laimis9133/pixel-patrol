@@ -7,7 +7,7 @@ import pytest
 from pixel_patrol.analysis import buildup
 from pixel_patrol.analysis.change import ChangeMap, RadarDifferenceDetector
 from pixel_patrol.data.stack import ImageStack
-from pixel_patrol.data.timeline import month_windows
+from pixel_patrol.data.timeline import half_month_windows, month_windows
 from tests.synthetic import every, radar_stack, step
 
 H = W = 70
@@ -75,17 +75,59 @@ def test_month_to_month_gradual_buildup():
 
 
 def test_month_to_month_arrival_that_stays():
+    """One month of new area that stays: a possible build-up, not a sustained one."""
     objects = [(step(date(2021, 3, 1), 9.0), slice(27, 43), slice(27, 43))]
-    result = buildup.analyse(two_years(objects), None, MONTHS, CLASSIC)
-    assert result.verdict.buildup and result.verdict.buildup_months == [date(2021, 3, 1)]
+    verdict = buildup.analyse(two_years(objects), None, MONTHS, CLASSIC).verdict
+    assert not verdict.buildup and verdict.level == "possible_buildup"
+    assert verdict.headline.startswith("POSSIBLE BUILD-UP DETECTED")
+    assert verdict.findings[0].kind == "arrival"
+    assert verdict.findings[0].windows == [date(2021, 3, 1)]
 
 
-def test_month_to_month_visit_is_not_buildup():
-    """Appears in March, gone in April: reversed the next month, so no build-up."""
+def test_month_to_month_visit_is_activity():
+    """Appears in March, gone in April: no build-up, but significant activity."""
     objects = [(step(date(2021, 3, 1), 9.0, date(2021, 3, 31)), slice(27, 43), slice(27, 43))]
     result = buildup.analyse(two_years(objects), None, MONTHS, CLASSIC)
     assert result.month_changes[2].new_ha > 2 and result.month_changes[3].removed_ha > 2
-    assert not result.verdict.buildup
+    verdict = result.verdict
+    assert not verdict.buildup and verdict.level == "activity"
+    assert verdict.headline.startswith("SIGNIFICANT ACTIVITY DETECTED")
+    assert [f.kind for f in verdict.findings] == ["temporary"]
+    assert "left by April 2021" in verdict.findings[0].summary
+
+
+def test_removal_is_activity():
+    """Equipment that was there from the start leaves in April."""
+    objects = [(step(date(2019, 1, 1), 9.0, date(2021, 3, 31)), slice(27, 43), slice(27, 43))]
+    verdict = buildup.analyse(two_years(objects), None, MONTHS, CLASSIC).verdict
+    assert verdict.level == "activity" and verdict.findings[0].kind == "removal"
+    assert verdict.findings[0].windows == [date(2021, 4, 1)]
+    assert "disappeared in April 2021" in verdict.headline
+
+
+def test_relocation_is_activity():
+    """Equipment moves from one corner to another in April."""
+    objects = [  # 2.6 ha each, inside the detector's 15 px border
+        (step(date(2019, 1, 1), 9.0, date(2021, 3, 31)), slice(16, 32), slice(16, 32)),
+        (step(date(2021, 4, 1), 9.0), slice(37, 53), slice(37, 53)),
+    ]
+    verdict = buildup.analyse(two_years(objects), None, MONTHS, CLASSIC).verdict
+    assert verdict.level == "activity"
+    assert [f.kind for f in verdict.findings] == ["relocation"]
+
+
+def test_vegetation_like_change_does_not_count():
+    """VH up 9 dB from March but VV unchanged, like a crop growing: no activity."""
+    dates = every(5, date(2020, 1, 1), 110)
+    plain = radar_stack(dates, (H, W), seed=0)
+    grown = radar_stack(
+        dates, (H, W), [(step(date(2021, 3, 1), 9.0), slice(27, 43), slice(27, 43))]
+    )
+    data = np.stack([plain.band("VV"), grown.band("VH")], axis=-1)
+    crops = ImageStack(data, dates, ["VV", "VH"], plain.x, plain.y, plain.crs)
+    result = buildup.analyse(crops, None, MONTHS, CLASSIC)
+    assert result.month_changes[2].new_ha == 0 and result.month_changes[2].vegetation_ha > 2
+    assert result.verdict.level == "none"
 
 
 def test_first_month_baseline_is_cumulative():
@@ -110,7 +152,7 @@ def test_region_restricts_reporting_and_small_aoi_works():
     ]
     result = buildup.analyse(two_years(objects), None, MONTHS, CLASSIC, region=region)
     assert 2.0 < result.month_changes[2].new_ha <= region.sum() * 0.01
-    assert result.verdict.buildup
+    assert result.verdict.level == "possible_buildup"
     zone = next(z for z in result.zones if z.kind == "more")
     assert zone.mask[region].sum() == zone.mask.sum()  # nothing reported outside the AOI
 
@@ -185,7 +227,7 @@ class OracleDetector:
         if after.dates[0] >= date(2021, 4, 1) > before.dates[-1]:
             score[30:45, 30:45] = 1.0
         zeros = np.zeros(after.shape)
-        return ChangeMap(increase=score * valid, decrease=zeros, vv_db=zeros, vh_db=score * 5)
+        return ChangeMap(increase=score * valid, decrease=zeros, vv_db=score * 5, vh_db=score * 5)
 
 
 def test_any_detector_can_be_plugged_in():
@@ -193,5 +235,33 @@ def test_any_detector_can_be_plugged_in():
     result = buildup.analyse_with_fallback(s1, None, MONTHS, OracleDetector(), scan="normal")
     assert result.detector == "oracle"
     assert [c.new_ha for c in result.month_changes[1:]] == [0.0, 0.0, 2.25, 0.0, 0.0]
-    assert result.verdict.buildup_months == [date(2021, 4, 1)]
+    assert result.verdict.findings[0].windows == [date(2021, 4, 1)]
     assert result.zones[0].first == date(2021, 4, 1)
+
+
+def test_half_month_windows_time_an_arrival():
+    """Equipment arrives on 16 March: the half-month analysis puts it in 16-31 March."""
+    windows = half_month_windows(date(2021, 2, 1), date(2021, 4, 30))
+    s1 = half_year(step(date(2021, 3, 16), 9.0))
+    result = buildup.analyse(s1, None, windows, CLASSIC, region=aoi_region())
+    assert not result.is_monthly
+    new = {c.month.key: c.new_ha for c in result.month_changes}
+    assert new["2021-03-16"] > 0.5 and new["2021-03-01"] == 0
+    assert result.verdict.findings[0].windows == [date(2021, 3, 16)]
+    assert result.to_dict()["cadence"] == "half-month"
+
+
+def test_noise_floor_stands_in_for_windows_too_short_to_split():
+    """Windows with one pass per track get the median noise floor of the others."""
+    s1 = half_year(lambda day: 0.0)
+    region = aoi_region()
+    windows = half_month_windows(date(2021, 1, 1), date(2021, 2, 28))
+    grid, _ = buildup._prepare_grid(
+        [s1.subset(w) for w in windows], [], CLASSIC, buildup.BuildupParams(), region, 0.01
+    )
+    cache = buildup.ChangeCache(CLASSIC)
+    stacks = [s1.subset(w) for w in windows]
+    typical = buildup.typical_noise_ha(stacks, CLASSIC.threshold("normal"), grid, cache)
+    assert typical is not None and typical >= 0
+    one_pass = s1.select([0])
+    assert buildup.typical_noise_ha([one_pass], 4.0, grid, cache) is None

@@ -81,6 +81,12 @@
               <option value="previous_year">The same month a year earlier (seasonal)</option>
             </select>
           </label>
+          <label class="field">Window length
+            <select id="bu-cadence" data-testid="buildup-cadence">
+              <option value="month">Months</option>
+              <option value="half-month">Half months (faster change, noisier)</option>
+            </select>
+          </label>
           <label class="check"><input type="checkbox" id="bu-fallback" data-testid="buildup-fallback" checked>
             If nothing is found, rescan with high sensitivity</label>
         </div>
