@@ -9,6 +9,7 @@ from pathlib import Path
 
 import matplotlib
 import numpy as np
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 
@@ -297,6 +298,8 @@ def figure_zone_strip(
         if passes.dates:
             vh_db = 10 * np.log10(np.maximum(np.nan_to_num(passes.median("VH")), 1e-6))
             radar_axes.imshow(vh_db[window], cmap="gray", vmin=-28, vmax=-8)
+        else:
+            _blank_chip(radar_axes, outline.shape, "no radar")
         radar_axes.contour(outline, [0.5], colors="red", linewidths=1)
         active = bool(zone.months[col].active)
         radar_axes.set_title(
@@ -305,21 +308,7 @@ def figure_zone_strip(
             color="#ff6b6b" if active else style.TEXT,
         )
         if s2 is not None:
-            scenes = s2.subset(month)
-            index = clearest_scene(scenes, chip_area, 0.6)
-            if index is not None:
-                optical_axes.imshow(style.stretch(scenes.image(index, TRUE_COLOUR_BANDS)[window]))
-                optical_axes.set_title(f"{scenes.dates[index]:%m-%d}", fontsize=8)
-            else:
-                optical_axes.text(
-                    0.5,
-                    0.5,
-                    "cloud",
-                    ha="center",
-                    va="center",
-                    transform=optical_axes.transAxes,
-                    color="grey",
-                )
+            _optical_chip(optical_axes, s2.subset(month), window, chip_area, outline.shape)
             optical_axes.contour(outline, [0.5], colors="red", linewidths=1)
         style.no_ticks(radar_axes)
         style.no_ticks(optical_axes)
@@ -327,6 +316,44 @@ def figure_zone_strip(
     axes[1, 0].set_ylabel("optical", fontsize=9)
     figure.tight_layout(pad=0.3)
     return style.to_png(figure)
+
+
+CLOUD_GREY = 0.32  # masked cloud and missing images in the optical chips
+
+
+def _optical_chip(
+    axes: Axes,
+    scenes: ImageStack,
+    window: tuple[slice, slice],
+    chip_area: np.ndarray,
+    shape: tuple[int, int],
+) -> None:
+    """The clearest optical image of the month around a zone, always the same size.
+
+    Without a clear image, the least cloudy one is shown with its masked cloud in grey; with
+    no image at all, a blank chip. Either way the chip keeps its size, so the zone outline
+    stays where it belongs.
+    """
+    index = clearest_scene(scenes, chip_area, 0.6)
+    if index is not None:
+        axes.imshow(style.stretch(scenes.image(index, TRUE_COLOUR_BANDS)[window]))
+        axes.set_title(f"{scenes.dates[index]:%m-%d}", fontsize=8)
+        return
+    if not scenes.dates:
+        _blank_chip(axes, shape, "no image")
+        return
+    clear = [float(scenes.valid[i][chip_area].mean()) for i in range(len(scenes.dates))]
+    least_cloudy = int(np.argmax(clear))
+    rgb = style.stretch(scenes.image(least_cloudy, TRUE_COLOUR_BANDS)[window])
+    cloud = ~scenes.valid[least_cloudy][window]
+    axes.imshow(np.where(cloud[..., None], CLOUD_GREY, np.nan_to_num(rgb, nan=CLOUD_GREY)))
+    axes.set_title(f"{scenes.dates[least_cloudy]:%m-%d} cloud", fontsize=8, color=style.MUTED)
+
+
+def _blank_chip(axes: Axes, shape: tuple[int, int], text: str) -> None:
+    """A grey chip of the given size, with a short note."""
+    axes.imshow(np.full((*shape, 3), CLOUD_GREY))
+    axes.text(0.5, 0.5, text, ha="center", va="center", transform=axes.transAxes, color="#ddd")
 
 
 # ---------------------------------------------------------------------- HTML
