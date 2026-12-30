@@ -67,7 +67,7 @@ areas that weren't used for training.
 
 ### Real construction sites
 
-`examples/construction_sites.geojson` has the outlines of five factories and one tunnel site
+`examples/geojson/construction_sites.geojson` has the outlines of five factories and one tunnel site
 that were built between 2018 and 2024, drawn by eye on optical images. Every feature has two
 properties:
 

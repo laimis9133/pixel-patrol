@@ -196,7 +196,7 @@ def test_trained_model_without_pytorch_is_a_usage_error(geojson, capsys, monkeyp
 
 
 def test_yelnya_example_is_a_small_valid_area():
-    aoi = load_aoi(Path(__file__).parents[1] / "docs" / "examples" / "yelnya.geojson")
+    aoi = load_aoi(Path(__file__).parents[1] / "examples" / "geojson" / "yelnya.geojson")
     assert aoi.name == "yelnya" and 6 < aoi.approx_area_km2 < 8
 
 
