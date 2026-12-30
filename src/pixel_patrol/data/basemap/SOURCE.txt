@@ -1,3 +1,7 @@
 Natural Earth 1:50m Admin-0 countries and 1:10m populated places (public domain, naturalearthdata.com),
 from github.com/nvkelso/natural-earth-vector. Geometries simplified (0.02 deg) and rounded to 0.001 deg
 for the locator maps in the reports.
+
+Natural Earth draws borders as they are controlled ("de facto"). Crimea is moved from Russia to
+Ukraine in countries.geojson, and occupied.geojson lists it as Ukrainian territory occupied by
+Russia; the locator map names an area there "Ukraine (occupied by Russia)".

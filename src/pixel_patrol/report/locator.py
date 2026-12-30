@@ -79,6 +79,49 @@ def load_countries() -> tuple[Country, ...]:
     )
 
 
+@dataclass(frozen=True)
+class OccupiedArea:
+    """Territory of ``country`` that ``occupied_by`` controls (Natural Earth draws it so)."""
+
+    name: str
+    country: str
+    occupied_by: str
+    geometry: BaseGeometry
+
+
+@lru_cache(maxsize=1)
+def load_occupied() -> tuple[OccupiedArea, ...]:
+    """Occupied areas, which are drawn and named as part of their country."""
+    features = json.loads((BASEMAP_DIR / "occupied.geojson").read_text())["features"]
+    return tuple(
+        OccupiedArea(
+            name=f["properties"]["name"],
+            country=f["properties"]["country"],
+            occupied_by=f["properties"]["occupied_by"],
+            geometry=shape(f["geometry"]),
+        )
+        for f in features
+    )
+
+
+def home_country(lon: float, lat: float) -> Country | None:
+    """The country a point is in, or ``None`` at sea."""
+    point = Point(lon, lat)
+    return next((c for c in load_countries() if c.geometry.contains(point)), None)
+
+
+def location_name(lon: float, lat: float) -> str:
+    """The country of a point for the map title, e.g. "Ukraine (occupied by Russia)"."""
+    country = home_country(lon, lat)
+    if country is None:
+        return ""
+    point = Point(lon, lat)
+    for area in load_occupied():
+        if area.country == country.name and area.geometry.contains(point):
+            return f"{country.name} (occupied by {area.occupied_by})"
+    return country.name
+
+
 @lru_cache(maxsize=1)
 def load_places() -> tuple[Place, ...]:
     """Natural Earth populated places."""
@@ -115,9 +158,8 @@ def figure_locator(bounds: tuple[float, float, float, float]) -> bytes:
     """Locator map of an AOI with bounds ``(west, south, east, north)`` in degrees."""
     west, south, east, north = bounds
     lon, lat = (west + east) / 2, (south + north) / 2
-    countries, places = load_countries(), load_places()
-    centre = Point(lon, lat)
-    home = next((c for c in countries if c.geometry.contains(centre)), None)
+    places = load_places()
+    home = home_country(lon, lat)
 
     figure = Figure(figsize=(10.5, 5.4))
     continent, region = figure.subplots(1, 2)
@@ -127,7 +169,8 @@ def figure_locator(bounds: tuple[float, float, float, float]) -> bytes:
     _draw_corners(continent, lon, lat, REGION_SPAN)
     _draw_reticle(region, lon, lat)
 
-    where = _coordinates_text(lon, lat) + (f"  {home.name.upper()}" if home else "")
+    country = location_name(lon, lat)
+    where = _coordinates_text(lon, lat) + (f"  {country.upper()}" if country else "")
     figure.suptitle(where, fontsize=13, color=ACCENT, family=MONOSPACE, fontweight="bold", y=0.99)
     figure.text(0.5, 0.905, _nearby_text(lon, lat, places), ha="center", fontsize=9.5, color=LABEL)
     figure.tight_layout(rect=(0, 0, 1, 0.93))
