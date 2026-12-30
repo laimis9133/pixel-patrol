@@ -11,14 +11,7 @@ satellite data from the European Copernicus program:
 
 You run one command with a GeoJSON file and a date range. pixel-patrol downloads the data,
 analyzes it month by month (or half month by half month), follows large objects from one
-radar pass to the next, and writes an HTML report with maps, charts, and a verdict:
-
-| Verdict | Meaning |
-|---|---|
-| **BUILD-UP DETECTED** | New radar-bright area (vehicles, equipment, structures) grew over two or more consecutive months. |
-| **POSSIBLE BUILD-UP DETECTED** | New radar-bright area appeared in one month and stayed, or appeared in the last month; or it built up gradually over several months; or far more large objects than usual stand in the area. |
-| **SIGNIFICANT ACTIVITY DETECTED** | Something left or moved: radar-bright area disappeared, came and went, or moved around within the area; or large objects such as aircraft and vehicles arrived and left far more than usual. |
-| **NO SIGNIFICANT ACTIVITY** | Nothing above the area's normal level. |
+radar pass to the next, and writes a report with maps, charts, and a verdict.
 
 The report lists every finding, so one run can show, for example, a build-up in autumn and a
 departure in February.
@@ -29,7 +22,7 @@ pixel-patrol examples/geojson/aoi.geojson --start 2024-01 --end 2024-06
 
 ## Example: Yelnya, winter 2021–2022
 
-This example shows what pixel-patrol found in a 2.7 x 2.6 km area south of Yelnya, in the
+This example shows what pixel-patrol found in a 3 x 3 km area south of Yelnya, in the
 Smolensk region of Russia. The analysis compares every month from January 2021 to
 February 2022 with the same month a year earlier. To run it yourself, use the included area,
 [`examples/geojson/yelnya.geojson`](examples/geojson/yelnya.geojson):
@@ -72,10 +65,8 @@ as significant above the dashed line, and the tag above it says what was found. 
 16.8 ha by January 2022; November to February are tagged build-up, and February 2021 is
 tagged removed.](docs/images/yelna_chart.png)
 
-Counted pass by pass inside the deployment area itself
-([`yelnya_deployment_area.geojson`](examples/geojson/yelnya_deployment_area.geojson), September
-2021 – March 2022), the large objects rise from the usual 8–9 to 10–15 from late September to
-November 2021, and most leave in December.
+Counted pass by pass inside the deployment area itself, the large objects rise from the usual
+8–9 to 10–15 from late September to November 2021, and most leave in December.
 
 ![Two charts from August 2020 to April 2022. Top: large objects on each radar pass of two
 orbits, usually 8 to 9, about 10 to 15 from late September to November 2021, and 1 to 5 in
@@ -89,8 +80,7 @@ These results come from the default detector, `classic`. The trained model that 
 pixel-patrol (`--model learned`) finds the same build-up from October 2021, with a peak of
 22.3 ha. For a comparison, see the [model's README](weights/learned-comparison/README.md).
 
-More examples, with full reports, are in [examples](examples/README.md): training grounds and
-four factory and data-centre builds.
+More examples, with full reports, can be found in [examples](examples/README.md) section.
 
 ## Contents
 
@@ -751,6 +741,7 @@ checkpoint, and call it from `load_detector` in `analysis/change.py`.
 | `tests/` | Tests on synthetic data, including complete runs with a simulated download. |
 | `examples/` | Example areas (`geojson/`) and full reports of real runs (`reports/`). |
 | `docs/` | Design notes and the README images. |
+| `tools/` | Optional helper scripts, such as `report_to_markdown.py`, which turns a `report.html` into Markdown with separate images. |
 
 ### Environment variables
 

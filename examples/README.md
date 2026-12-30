@@ -7,7 +7,7 @@ so you can run it yourself.
 | Folder | Contents |
 |---|---|
 | [`geojson/`](geojson/) | The areas, as GeoJSON files. `aoi.geojson` is a small area for a first run; `construction_sites.geojson` has outlines for [training on real construction](../docs/machine-learning.md#real-construction-sites). |
-| [`reports/`](reports/) | The full reports of the examples below. |
+| [`reports/`](reports/) | The full reports of the examples below, turned into Markdown with [`tools/report_to_markdown.py`](../tools/report_to_markdown.py). |
 
 ## Training grounds
 
