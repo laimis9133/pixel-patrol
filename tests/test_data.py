@@ -18,7 +18,7 @@ from pixel_patrol.data.timeline import (
 )
 from pixel_patrol.settings import OpenEOSettings, read_credentials_file
 
-EXAMPLE = Path(__file__).parents[1] / "examples" / "aoi.geojson"
+EXAMPLE = Path(__file__).parents[1] / "examples" / "geojson" / "aoi.geojson"
 
 
 # ---------------------------------------------------------------------- AOI

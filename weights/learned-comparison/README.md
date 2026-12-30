@@ -6,7 +6,7 @@ anything to try it:
 
 ```bash
 pip install -e ".[ml]"
-pixel-patrol docs/examples/yelnya.geojson --start 2021-01 --end 2022-02 \
+pixel-patrol examples/geojson/yelnya.geojson --start 2021-01 --end 2022-02 \
     --baseline previous_year --model learned
 ```
 

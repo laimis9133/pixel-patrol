@@ -24,7 +24,7 @@ The report lists every finding, so one run can show, for example, a build-up in 
 departure in February.
 
 ```bash
-pixel-patrol examples/aoi.geojson --start 2024-01 --end 2024-06
+pixel-patrol examples/geojson/aoi.geojson --start 2024-01 --end 2024-06
 ```
 
 ## Example: Yelnya, winter 2021–2022
@@ -32,10 +32,10 @@ pixel-patrol examples/aoi.geojson --start 2024-01 --end 2024-06
 This example shows what pixel-patrol found in a 2.7 x 2.6 km area south of Yelnya, in the
 Smolensk region of Russia. The analysis compares every month from January 2021 to
 February 2022 with the same month a year earlier. To run it yourself, use the included area,
-[`docs/examples/yelnya.geojson`](docs/examples/yelnya.geojson):
+[`examples/geojson/yelnya.geojson`](examples/geojson/yelnya.geojson):
 
 ```bash
-pixel-patrol docs/examples/yelnya.geojson --start 2021-01 --end 2022-02 \
+pixel-patrol examples/geojson/yelnya.geojson --start 2021-01 --end 2022-02 \
     --baseline previous_year --open
 ```
 
@@ -72,8 +72,10 @@ as significant above the dashed line, and the tag above it says what was found. 
 16.8 ha by January 2022; November to February are tagged build-up, and February 2021 is
 tagged removed.](docs/images/yelna_chart.png)
 
-Counted pass by pass, the large objects on the site rise from the usual 8–9 to 10–15 from late
-September to November 2021, and most leave in December.
+Counted pass by pass inside the deployment area itself
+([`yelnya_deployment_area.geojson`](examples/geojson/yelnya_deployment_area.geojson), September
+2021 – March 2022), the large objects rise from the usual 8–9 to 10–15 from late September to
+November 2021, and most leave in December.
 
 ![Two charts from August 2020 to April 2022. Top: large objects on each radar pass of two
 orbits, usually 8 to 9, about 10 to 15 from late September to November 2021, and 1 to 5 in
@@ -87,8 +89,8 @@ These results come from the default detector, `classic`. The trained model that 
 pixel-patrol (`--model learned`) finds the same build-up from October 2021, with a peak of
 22.3 ha. For a comparison, see the [model's README](weights/learned-comparison/README.md).
 
-More examples, with full reports, are in [docs/examples](docs/examples/README.md): four
-factory and data-centre builds and a military training ground.
+More examples, with full reports, are in [examples](examples/README.md): training grounds and
+four factory and data-centre builds.
 
 ## Contents
 
@@ -167,7 +169,7 @@ coordinates. The file can contain a `Polygon`, a `MultiPolygon`, a `Feature`, or
 
 To draw an area, use a tool such as [geojson.io](https://geojson.io), or draw it in the
 pixel-patrol [web interface](#use-the-web-interface). The repository includes an example
-area in [`examples/aoi.geojson`](examples/aoi.geojson).
+area in [`examples/geojson/aoi.geojson`](examples/geojson/aoi.geojson).
 
 Keep areas to a few square kilometers for fast results. Larger areas work, but downloads
 take longer.
@@ -182,7 +184,7 @@ take longer.
 
    Replace the following:
 
-   - `GEOJSON_FILE`: the path to your GeoJSON file, for example `examples/aoi.geojson`.
+   - `GEOJSON_FILE`: the path to your GeoJSON file, for example `examples/geojson/aoi.geojson`.
    - `START`: the first month to analyze, in the format `YYYY-MM`, for example `2024-01`.
    - `END`: the last month to analyze, for example `2024-06`.
 
@@ -582,7 +584,7 @@ the radar data that earlier runs downloaded.
 
    To also train on real construction, add `--construction GEOJSON_FILE`, a file with the
    outlines of construction sites whose downloads are in `DATA_DIR`. For the format and the
-   included example, `examples/construction_sites.geojson`, see
+   included example, `examples/geojson/construction_sites.geojson`, see
    [docs/machine-learning.md](docs/machine-learning.md#real-construction-sites).
 
    The command prints the number of training areas, the loss of each epoch, and the
@@ -747,7 +749,8 @@ checkpoint, and call it from `load_detector` in `analysis/change.py`.
 | `src/pixel_patrol/web/` | The web interface and its API (`pixel-patrol-web`). |
 | `weights/learned-comparison/` | The trained model behind `--model learned`. Git ignores everything else in `weights/`. |
 | `tests/` | Tests on synthetic data, including complete runs with a simulated download. |
-| `docs/` | Design notes, the README images, and example areas and reports (`docs/examples/`). |
+| `examples/` | Example areas (`geojson/`) and full reports of real runs (`reports/`). |
+| `docs/` | Design notes and the README images. |
 
 ### Environment variables
 
