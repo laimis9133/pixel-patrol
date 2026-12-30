@@ -87,6 +87,9 @@ These results come from the default detector, `classic`. The trained model that 
 pixel-patrol (`--model learned`) finds the same build-up from October 2021, with a peak of
 22.3 ha. For a comparison, see the [model's README](weights/learned-comparison/README.md).
 
+More examples, with full reports, are in [docs/examples](docs/examples/README.md): four
+factory and data-centre builds and a military training ground.
+
 ## Contents
 
 - [Example: Yelnya, winter 2021–2022](#example-yelnya-winter-20212022)
@@ -744,7 +747,7 @@ checkpoint, and call it from `load_detector` in `analysis/change.py`.
 | `src/pixel_patrol/web/` | The web interface and its API (`pixel-patrol-web`). |
 | `weights/learned-comparison/` | The trained model behind `--model learned`. Git ignores everything else in `weights/`. |
 | `tests/` | Tests on synthetic data, including complete runs with a simulated download. |
-| `docs/` | Design notes, the README images, and the area of the Yelnya example (`docs/examples/`). |
+| `docs/` | Design notes, the README images, and example areas and reports (`docs/examples/`). |
 
 ### Environment variables
 
