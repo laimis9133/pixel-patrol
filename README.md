@@ -72,15 +72,13 @@ as significant above the dashed line, and the tag above it says what was found. 
 16.8 ha by January 2022; November to February are tagged build-up, and February 2021 is
 tagged removed.](docs/images/yelna_chart.png)
 
-The radar images of every second pass of one orbit show how the build-up grew. The long zone
-1 starts to fill in late September 2021 and is full by mid-October; the square zone 2 fills
-by the end of October. Both stay full through January 2022, and by early February part of
-the equipment has left.
+Counted pass by pass, the large objects on the site rise from the usual 8–9 to 10–15 from late
+September to November 2021, and most leave in December.
 
-![Twelve radar images of zones 1 and 2, from 1 September 2021 to 4 February 2022, each 880 m
-across. The outlined zones are dark in September, fill with bright returns from late
-September to the end of October, stay bright until January, and are partly dark again on
-4 February.](docs/images/yelna_passes.png)
+![Two charts from August 2020 to April 2022. Top: large objects on each radar pass of two
+orbits, usually 8 to 9, about 10 to 15 from late September to November 2021, and 1 to 5 in
+January and February 2022. Bottom: objects that arrived or left since the previous pass of
+the same orbit, with large departures in December 2021.](docs/images/yelna_passes.png)
 
 pixel-patrol shows *where* new metal objects or structures appeared and *when*. At 10 m per
 pixel, it can't identify or count individual vehicles.
