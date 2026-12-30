@@ -1,0 +1,35 @@
+{
+ "type": "Feature",
+ "properties": {
+  "name": "bmw_debrecen",
+  "note": "box around the OSM 'BMW k\u00f6r\u00fat' ring road",
+  "attribution": "\u00a9 OpenStreetMap contributors (ODbL)"
+ },
+ "geometry": {
+  "type": "Polygon",
+  "coordinates": [
+   [
+    [
+     21.5365,
+     47.561
+    ],
+    [
+     21.5365,
+     47.5784
+    ],
+    [
+     21.501,
+     47.5784
+    ],
+    [
+     21.501,
+     47.561
+    ],
+    [
+     21.5365,
+     47.561
+    ]
+   ]
+  ]
+ }
+}
