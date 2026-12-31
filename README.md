@@ -82,6 +82,10 @@ pixel-patrol (`--model learned`) finds the same build-up from October 2021, with
 
 More examples, with full reports, can be found in [examples](examples/README.md) section.
 
+> **Research:** A learned model for recognizing activity in an area (vehicle parks, camps,
+> aircraft) is being researched. For the aims, the inspiring articles, and the current
+> findings, see [docs/research](docs/research/README.md).
+
 ## Contents
 
 - [Example: Yelnya, winter 2021–2022](#example-yelnya-winter-20212022)
@@ -91,6 +95,7 @@ More examples, with full reports, can be found in [examples](examples/README.md)
 - [How pixel-patrol works](#how-pixel-patrol-works)
 - [Add a model](#add-a-model)
 - [Reference](#reference)
+- [Research](docs/research/README.md)
 
 ## Quickstart
 
