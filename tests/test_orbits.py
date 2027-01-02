@@ -206,3 +206,32 @@ def test_passes_survive_stack_operations():
     assert joined.passes == info[:6]
     assert stack.subset(TimeWindow(stack.dates[2], stack.dates[4])).passes == info[2:5]
     assert ImageStack.concat([stack, december(2025, -1, 1)]).passes is None
+
+
+def test_catalogue_rate_limits_are_retried(monkeypatch):
+    calls, waits = [], []
+
+    class Response:
+        def __init__(self, status):
+            self.status_code = status
+            self.headers = {"Retry-After": "2"} if status == 429 else {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"{self.status_code} error", response=self)
+
+        def json(self):
+            return {"features": ITEMS, "links": []}
+
+    def get(url, params, timeout):
+        calls.append(url)
+        return Response(429 if len(calls) <= 2 else 200)
+
+    monkeypatch.setattr(orbits.requests, "get", get)
+    monkeypatch.setattr(orbits.time, "sleep", waits.append)
+    from pixel_patrol.data.aoi import load_aoi
+
+    ring = [[25.25, 54.67], [25.30, 54.67], [25.30, 54.70], [25.25, 54.70], [25.25, 54.67]]
+    aoi = load_aoi({"type": "Polygon", "coordinates": [ring]})
+    passes = orbits.fetch_passes(aoi, TimeWindow(date(2026, 10, 1), date(2026, 10, 14)))
+    assert len(calls) == 3 and waits == [2.0, 2.0] and date(2026, 10, 5) in passes

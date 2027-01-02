@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -25,6 +26,9 @@ log = logging.getLogger(__name__)
 STAC_ITEMS_URL = "https://stac.dataspace.copernicus.eu/v1/collections/sentinel-1-grd/items"
 PAGE_SIZE = 100
 TIMEOUT_S = 60
+RETRY_STATUS = (429, 500, 502, 503, 504)
+MAX_RETRIES = 6
+RETRY_WAIT_S = 5.0
 
 CACHE_VERSION = 2
 
@@ -70,13 +74,27 @@ def fetch_passes(aoi: AOI, window: TimeWindow) -> dict[date, DayPasses]:
     }
     items: list[dict[str, Any]] = []
     while url:
-        response = requests.get(url, params=params, timeout=TIMEOUT_S)
-        response.raise_for_status()
-        page = response.json()
+        page = _get_page(url, params)
         items += page["features"]
         url = next((link["href"] for link in page["links"] if link["rel"] == "next"), None)
         params = None  # the next link already contains them
     return passes_from_items(items)
+
+
+def _get_page(url: str, params: dict[str, Any] | None) -> dict[str, Any]:
+    """One catalogue page; waits and retries on "too many requests" and server errors."""
+    for attempt in range(MAX_RETRIES + 1):
+        response = requests.get(url, params=params, timeout=TIMEOUT_S)
+        status = getattr(response, "status_code", 200)
+        if status not in RETRY_STATUS or attempt == MAX_RETRIES:
+            response.raise_for_status()
+            page: dict[str, Any] = response.json()
+            return page
+        wait = response.headers.get("Retry-After") if hasattr(response, "headers") else None
+        time.sleep(
+            float(wait) if wait and wait.replace(".", "").isdigit() else RETRY_WAIT_S * 2**attempt
+        )
+    raise AssertionError("unreachable")
 
 
 def passes_from_items(items: list[dict[str, Any]]) -> dict[date, DayPasses]:
