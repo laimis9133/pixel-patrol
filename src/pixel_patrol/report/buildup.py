@@ -16,11 +16,13 @@ from matplotlib.patches import Rectangle
 from pixel_patrol.analysis import buildup
 from pixel_patrol.analysis.buildup import BuildupResult, Zone
 from pixel_patrol.analysis.optical import TRUE_COLOUR_BANDS, clearest_scene
+from pixel_patrol.analysis.passqc import PassQuality
 from pixel_patrol.analysis.verdict import significance_minimums
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.data.timeline import TimeWindow
 from pixel_patrol.report import movement, style
 from pixel_patrol.report.locator import figure_locator
+from pixel_patrol.report.quality import quality_card
 
 MAX_INCREASE_STRIPS = 6
 MAX_DECREASE_STRIPS = 4
@@ -364,6 +366,8 @@ def write_report(
     result: BuildupResult,
     figures: BuildupFigures,
     inputs: list[str],
+    quality: PassQuality | None = None,
+    quality_applied: bool = True,
 ) -> Path:
     """Write ``report.html`` and return its path.
 
@@ -442,6 +446,10 @@ def write_report(
                 or "<p>No zones.</p>"
             ),
         ),
+    ]
+    if quality is not None:
+        sections.append(quality_card(quality, quality_applied))
+    sections += [
         style.card("How to read this report", _explanation_html(result)),
         style.card("Details", _details_html(result, inputs)),
     ]

@@ -111,6 +111,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="openEO client-credentials file with 'client id:' and 'client secret:' lines",
     )
+    parser.add_argument(
+        "--keep-anomalous-passes",
+        action="store_true",
+        help="keep radar passes whose whole scene is far off its orbit track's usual level "
+        "(wrongly calibrated or damaged products, interference). By default they are left out; "
+        "the report lists them either way",
+    )
     parser.add_argument("--open", action="store_true", help="open the report in a browser")
     parser.add_argument("-v", "--verbose", action="store_true", help="show progress")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -136,6 +143,7 @@ def request_from_args(args: argparse.Namespace) -> BuildupRequest | AirfieldRequ
             args.sensitivity,
             args.model,
             cast(Cadence, args.cadence),
+            pass_check=not args.keep_anomalous_passes,
         )
 
     baseline = args.baseline or "none"
@@ -147,7 +155,9 @@ def request_from_args(args: argparse.Namespace) -> BuildupRequest | AirfieldRequ
         raise ValueError("--cadence applies to the buildup analysis only")
     period = TimeWindow(args.start, args.end)
     reference = period.previous_year() if baseline == "previous_year" else None
-    return AirfieldRequest(aoi, period, reference, args.sensitivity)
+    return AirfieldRequest(
+        aoi, period, reference, args.sensitivity, pass_check=not args.keep_anomalous_passes
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

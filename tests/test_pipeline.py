@@ -2,6 +2,7 @@
 
 import json
 import math
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -204,3 +205,64 @@ def test_missing_geojson(capsys):
     with pytest.raises(SystemExit):
         cli.main(["nope.geojson", "--start", "2021-01", "--end", "2021-06"])
     assert "not found" in capsys.readouterr().err
+
+
+class AnomalousPassesClient(FakeSentinelClient):
+    """As FakeSentinelClient, but from 10 April 2021 every second pass is damaged.
+
+    The whole scene is flat and about 12 dB too bright, as in wrongly calibrated or jammed
+    products.
+    """
+
+    def fetch_s1(self, aoi: AOI, window: TimeWindow) -> ImageStack:
+        stack = super().fetch_s1(aoi, window)
+        data = stack.data.copy()
+        for i, day in enumerate(stack.dates):
+            if day >= date(2021, 4, 10) and day.toordinal() % 6 < 3:
+                data[i] = np.float32(10 ** (-5 / 10)) * np.array([1.0, 0.2], np.float32)
+        return replace(stack, data=data)
+
+
+def test_anomalous_passes_are_reported_and_left_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "SentinelClient", AnomalousPassesClient)
+    geojson = tmp_path / "site.geojson"
+    geojson.write_text(json.dumps(square_geojson()))
+    out = tmp_path / "out"
+    args = [str(geojson), "--start", "2021-02", "--end", "2021-06", "--output", str(out)]
+    assert cli.main(args) == 0
+    run_dir = out / "site" / "buildup_2021-02_2021-06_previous_month"
+    result = json.loads((run_dir / "result.json").read_text())
+    quality = result["pass_quality"]
+    bad = [p for p in quality["passes"] if p["anomalous"]]
+    assert quality["applied"] and quality["excluded"] == len(bad) > 5
+    assert all(p["date"] >= "2021-04-10" for p in bad) and quality["onset"] >= "2021-04-10"
+    assert all(p["shift_db"] > 3.5 for p in bad)
+    # The build-up from March is still found; the damaged passes don't add findings.
+    assert result["verdict"]["findings"][0]["windows"] == ["2021-03-01"]
+    html = (run_dir / "report.html").read_text()
+    assert "Radar data quality" in html and "left out" in html
+    assert "radar passes left out" in (run_dir / "summary.txt").read_text()
+
+    # Kept on request, and still reported.
+    keep = tmp_path / "keep"
+    assert cli.main([*args[:-1], str(keep), "--keep-anomalous-passes"]) == 0
+    kept = json.loads(
+        (keep / "site" / "buildup_2021-02_2021-06_previous_month" / "result.json").read_text()
+    )
+    assert not kept["pass_quality"]["applied"] and kept["pass_quality"]["excluded"] == len(bad)
+    assert (
+        "They were kept in this analysis"
+        in (keep / "site" / "buildup_2021-02_2021-06_previous_month" / "report.html").read_text()
+    )
+
+
+def test_airfield_run_reports_pass_quality(geojson, tmp_path):
+    out = tmp_path / "out"
+    args = [str(geojson), "--start", "2024-01-01", "--end", "2024-03-31", "--analysis", "airfield"]
+    assert cli.main([*args, "--output", str(out)]) == 0
+    result = json.loads(
+        (out / "site" / "airfield_2024-01-01_2024-03-31" / "result.json").read_text()
+    )
+    assert result["pass_quality"]["checked"] > 0 and result["pass_quality"]["excluded"] == 0
+    html = (out / "site" / "airfield_2024-01-01_2024-03-31" / "report.html").read_text()
+    assert "Radar data quality" in html

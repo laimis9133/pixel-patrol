@@ -23,7 +23,7 @@ import xarray as xr
 from openeo.rest import OpenEoApiPlainError
 
 from pixel_patrol.data.aoi import AOI
-from pixel_patrol.data.orbits import cached_tracks
+from pixel_patrol.data.orbits import cached_passes, tracks_of
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.data.timeline import TimeWindow
 from pixel_patrol.settings import OpenEOSettings
@@ -91,7 +91,10 @@ class SentinelClient:
         prefix = f"{aoi.name}_s1"
         s1 = self._fetch(prefix, aoi, window, S1_BANDS, lambda: self._s1_cube(aoi, window))
         orbits = self.cache_dir / f"{prefix}_{window.start}_{window.end}.orbits.json"
-        return replace(s1, tracks=cached_tracks(orbits, aoi, window, s1.dates))
+        passes = cached_passes(orbits, aoi, window, s1.dates)
+        if passes is None:
+            return s1
+        return replace(s1, tracks=[tracks_of(day) for day in passes], passes=passes)
 
     def fetch_s2(
         self,

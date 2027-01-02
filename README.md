@@ -197,8 +197,9 @@ pixel-patrol prints a summary and saves its output in
 | `result.json` | All results in machine-readable form. |
 | `summary.txt` | The verdict and its explanation as plain text. |
 
-Downloads are cached in `outputs/AOI_NAME/raw/`, together with the orbit numbers of the
-radar passes (`*.orbits.json`).
+Downloads are cached in `outputs/AOI_NAME/raw/`, together with the metadata of the radar
+passes (`*.orbits.json`): the orbit track, satellite, orbit direction, acquisition time (UTC),
+and product ids of each pass, from the Copernicus catalogue.
 
 ## Common options
 
@@ -212,6 +213,7 @@ radar passes (`*.orbits.json`).
 | `--baseline` | See the description | What to compare each month with. For `buildup`: `previous_month` (default), `first_month` (cumulative change), or `previous_year` (same month a year earlier, which cancels seasonal effects). For `airfield`: `none` (default) or `previous_year`. |
 | `--output` | A directory | Where to save results and downloads. The default is `outputs`. |
 | `--credentials` | A file | An openEO client-credentials file. |
+| `--keep-anomalous-passes` | | Keeps radar passes that fail the [pass quality check](#radar-pass-quality). By default they are left out. The report lists them either way. |
 | `--open` | | Opens the report in your browser. |
 | `-v` | | Shows progress. |
 
@@ -301,6 +303,12 @@ GeoJSON + dates
                     one request per quarter, cached as netCDF files
    │
    ▼
+   │
+   ▼
+   Check passes     radar passes whose whole scene is far off their orbit track's
+                    usual level are left out
+   │
+   ▼
 2. Detect change    a change detector compares the radar images of each month with
                     the baseline and scores every pixel; large objects are followed
                     from one radar pass to the next
@@ -319,6 +327,7 @@ The code follows the same structure:
 |---|---|
 | Command line and run | `src/pixel_patrol/cli.py`, `src/pixel_patrol/pipeline.py` |
 | Download and cache | `src/pixel_patrol/data/` |
+| Check passes | `src/pixel_patrol/analysis/passqc.py` |
 | Detect change | `src/pixel_patrol/analysis/change.py`, `objects.py`, `src/pixel_patrol/ml/` |
 | Decide | `src/pixel_patrol/analysis/buildup.py`, `optical.py`, `verdict.py`, `airfield.py` |
 | Report | `src/pixel_patrol/report/` |
@@ -338,6 +347,28 @@ Single radar images are grainy. This random noise is called *speckle*. Weather, 
 moisture, and snow also change the backscatter. To separate real changes from these effects,
 pixel-patrol combines all passes of a month into a median image, and then applies the
 following steps.
+
+### Radar pass quality
+
+Some radar products are wrongly calibrated or damaged, for example by radio interference
+from ground transmitters. Such a pass can be several decibels brighter everywhere, and the
+runways and roads in it fade away. To the detectors this looks like new radar-bright area,
+or like objects that appear and disappear.
+
+Before any analysis, pixel-patrol compares every pass with the other passes of the same
+orbit track: the median backscatter (VH) of the whole scene against the usual level of that
+track. A pass more than 3.5 dB brighter or more than 6 dB darker is left out. Weather moves
+the whole scene by less: wet snow darkens it by up to about 4 dB. Passes that cover less
+than 30% of the area are not judged.
+
+The report's **Radar data quality** section shows every pass, coloured by satellite, and
+lists the passes that were left out, with their satellite, orbit, direction, and time. When
+anomalous passes keep coming from one date on, the report names that date: a lasting change
+in the data, not chance. `result.json` has the check of every pass under `pass_quality`.
+
+In late 2026, for example, many Sentinel-1C and Sentinel-1D passes over parts of western
+Russia were 4 to 34 dB too bright. Before this check, they produced false build-ups of up to
+40 ha at single airfields.
 
 ### How the build-up analysis recognizes changes
 
@@ -487,6 +518,8 @@ calendar months by default, or half months with `--cadence half-month`.
   their own noise floor, which a fast change inside the month can raise.
 - Roads, railways, and towns have traffic. The object analysis treats regular traffic as
   routine, but unusual traffic, such as harvest machinery, is reported as activity.
+- Sea ice and changing water levels look like change along coasts, rivers, and around
+  islands. Keep areas to land where possible.
 - There is no ground truth. Always check the zone images in the report.
 
 ## Add a model

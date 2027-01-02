@@ -1,5 +1,6 @@
 """Orbit numbers from the catalogue, and why dates are not enough."""
 
+import json
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -14,13 +15,16 @@ from pixel_patrol.data.timeline import TimeWindow
 from tests.synthetic import radar_stack
 
 
-def item(when, orbit, mode="IW"):
+def item(when, orbit, mode="IW", platform="sentinel-1c", direction="descending", ident=None):
     return {
+        "id": ident or f"S1_{when[:19]}_{orbit}",
         "properties": {
             "datetime": when,
             "sat:relative_orbit": orbit,
             "sar:instrument_mode": mode,
-        }
+            "platform": platform,
+            "sat:orbit_state": direction,
+        },
     }
 
 
@@ -128,3 +132,77 @@ def test_tracks_survive_stack_operations():
     assert ImageStack.concat([stack, replace(december(2025, -1, 1), tracks=None)]).tracks is None
     first, second = interleaved_halves(stack)
     assert set(split_by_track(first)) == set(split_by_track(second)) == {(o,) for o in OFFSETS}
+
+
+def test_items_to_passes_keep_satellite_direction_time_and_products():
+    items = [
+        item("2026-10-05T16:19:34Z", 29, platform="sentinel-1d", direction="ascending", ident="B"),
+        item("2026-10-05T16:19:09Z", 29, platform="sentinel-1d", direction="ascending", ident="A"),
+        item("2026-10-05T04:00:00Z", 51, platform="sentinel-1c", ident="C"),
+        item("2026-10-05T17:00:00Z", 7, "EW"),
+    ]
+    passes = orbits.passes_from_items(items)[date(2026, 10, 5)]
+    assert [p.orbit for p in passes] == [51, 29]
+    morning, evening = passes
+    assert (morning.platform, morning.direction, morning.time) == (
+        "sentinel-1c",
+        "descending",
+        "2026-10-05T04:00:00Z",
+    )
+    # Two slices of one pass: one entry, the first time, both products.
+    assert evening.platform == "sentinel-1d" and evening.direction == "ascending"
+    assert evening.time == "2026-10-05T16:19:09Z" and evening.products == ("A", "B")
+    assert orbits.tracks_from_items(items)[date(2026, 10, 5)] == (51, 29)
+
+
+def test_pass_cache_is_versioned_and_upgrades_old_files(tmp_path, monkeypatch):
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"features": ITEMS, "links": []}
+
+    def get(url, params, timeout):
+        calls.append(url)
+        return Response()
+
+    monkeypatch.setattr(orbits.requests, "get", get)
+    from pixel_patrol.data.aoi import load_aoi
+
+    ring = [[25.25, 54.67], [25.30, 54.67], [25.30, 54.70], [25.25, 54.70], [25.25, 54.67]]
+    aoi = load_aoi({"type": "Polygon", "coordinates": [ring]})
+    window = TimeWindow(date(2026, 10, 1), date(2026, 10, 14))
+    days = [date(2026, 10, 5), date(2026, 10, 12)]
+    path = tmp_path / "a.orbits.json"
+    # A file from before 0.6: orbit numbers only. It is upgraded once, from the catalogue.
+    path.write_text('{"2026-10-05": [29], "2026-10-12": [124]}')
+    passes = orbits.cached_passes(path, aoi, window, days)
+    assert [p[0].platform for p in passes] == ["sentinel-1c", "sentinel-1c"]
+    assert passes[1][0].time == "2026-10-12T04:59:02.663532Z"
+    saved = json.loads(path.read_text())
+    assert saved["version"] == 2 and saved["passes"]["2026-10-05"][0]["orbit"] == 29
+    assert orbits.cached_passes(path, aoi, window, days) == passes and len(calls) == 1
+
+    def offline(*args, **kwargs):
+        raise requests.ConnectionError("offline")
+
+    # Offline with an old complete file: orbit numbers still work, the rest is unknown.
+    monkeypatch.setattr(orbits.requests, "get", offline)
+    old = tmp_path / "b.orbits.json"
+    old.write_text('{"2026-10-05": [29], "2026-10-12": [124]}')
+    passes = orbits.cached_passes(old, aoi, window, days)
+    assert [p[0].orbit for p in passes] == [29, 124] and passes[0][0].platform == ""
+    assert orbits.cached_tracks(old, aoi, window, days) == [(29,), (124,)]
+
+
+def test_passes_survive_stack_operations():
+    stack = december(2026, 0, 3)
+    info = [(orbits.Pass(orbit=t[0], platform=f"s{i}"),) for i, t in enumerate(stack.tracks)]
+    stack = replace(stack, passes=info)
+    joined = ImageStack.concat([stack.select([3, 4, 5]), stack.select([0, 1, 2])])
+    assert joined.passes == info[:6]
+    assert stack.subset(TimeWindow(stack.dates[2], stack.dates[4])).passes == info[2:5]
+    assert ImageStack.concat([stack, december(2025, -1, 1)]).passes is None

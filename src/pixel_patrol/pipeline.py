@@ -30,6 +30,7 @@ import numpy as np
 from pixel_patrol.analysis import airfield, buildup
 from pixel_patrol.analysis.change import CLASSIC, Sensitivity, load_detector, model_problem
 from pixel_patrol.analysis.objects import ObjectActivity, analyse_objects
+from pixel_patrol.analysis.passqc import assess_passes, without_anomalous
 from pixel_patrol.analysis.verdict import decide_object_verdict
 from pixel_patrol.data.aoi import AOI
 from pixel_patrol.data.sentinel import SentinelClient
@@ -82,6 +83,8 @@ class BuildupRequest:
         model: ``"classic"``, ``"learned"`` (the bundled model) or the path of a checkpoint.
         cadence: Window length: ``"month"`` or ``"half-month"`` (faster change).
         objects: Also follow large objects (vehicles, aircraft) pass by pass.
+        pass_check: Leave out radar passes whose whole scene is far off its orbit track's
+            usual level (see :mod:`pixel_patrol.analysis.passqc`). They are reported either way.
     """
 
     aoi: AOI
@@ -92,6 +95,7 @@ class BuildupRequest:
     model: str = CLASSIC
     cadence: Cadence = "month"
     objects: bool = True
+    pass_check: bool = True
 
     def __post_init__(self) -> None:
         _check_period(self.start, self.end)
@@ -124,12 +128,14 @@ class AirfieldRequest:
         period: Period to monitor.
         reference: Optional earlier period to compare with.
         sensitivity: ``"normal"`` or ``"high"`` (``"auto"`` means normal).
+        pass_check: Leave out anomalous radar passes (see :class:`BuildupRequest`).
     """
 
     aoi: AOI
     period: TimeWindow
     reference: TimeWindow | None = None
     sensitivity: buildup.ScanMode = "auto"
+    pass_check: bool = True
 
     def __post_init__(self) -> None:
         _check_period(self.period.start, self.period.end)
@@ -184,6 +190,10 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
     ]
     stacks = _download_all(radar_tasks + optical_tasks)
     s1 = ImageStack.concat(stacks[: len(radar_quarters)])
+    quality = assess_passes(s1)
+    log.info(quality.summary())
+    if request.pass_check:
+        s1 = without_anomalous(s1, quality)
     s2 = ImageStack.concat(stacks[len(radar_quarters) :]).align_to(s1)
 
     region = aoi.raster_mask(s1.x, s1.y, s1.crs)
@@ -199,6 +209,7 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
         f"Sentinel-1: {len(compared.dates)} passes {compared.dates[0]}..{compared.dates[-1]}"
         + (f" (and {earlier} earlier passes for the noise floor)" if earlier else ""),
         f"Sentinel-2: {len(s2.dates)} scenes {s2.dates[0]}..{s2.dates[-1]}",
+        quality.summary(),
     ]
     figures = buildup_report.make_figures(result, s1, s2, aoi.geometry.bounds)
     unit = "month" if result.is_monthly else "half month"
@@ -209,12 +220,25 @@ def run_buildup(request: BuildupRequest, settings: Settings) -> RunResult:
         + f" · detector: {detector.name}"
     )
     report = buildup_report.write_report(
-        out_dir, f"Activity check: {aoi.name}", subtitle, result, figures, inputs
+        out_dir,
+        f"Activity check: {aoi.name}",
+        subtitle,
+        result,
+        figures,
+        inputs,
+        quality,
+        request.pass_check,
     )
     summary = "\n".join(
-        [result.verdict.headline, *(f" - {line}" for line in result.verdict.lines)]
+        [
+            result.verdict.headline,
+            *(f" - {line}" for line in result.verdict.lines),
+            f" - {quality.summary()}",
+        ]
     )
-    _write_outputs(out_dir, summary, {"aoi": aoi.name, "inputs": inputs, **result.to_dict()})
+    data = {"aoi": aoi.name, "inputs": inputs, **result.to_dict()}
+    data["pass_quality"] = {**quality.to_dict(), "applied": request.pass_check}
+    _write_outputs(out_dir, summary, data)
     return RunResult(summary, report, out_dir)
 
 
@@ -266,6 +290,13 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
     if history is not None:
         tasks.append(partial(client.fetch_s1, aoi, history))
     stacks = _download_all(tasks)
+    # Check every radar pass (period, reference and history) against its track's usual level.
+    radar = [1, *([3] if reference is not None else []), *([len(stacks) - 1] if history else [])]
+    quality = assess_passes(ImageStack.concat([stacks[i] for i in radar]))
+    log.info(quality.summary())
+    if request.pass_check:
+        for i in radar:
+            stacks[i] = without_anomalous(stacks[i], quality)
     now_s2 = stacks[0].drop_empty()
     now_s1 = stacks[1].align_to(now_s2)
     history_s1 = stacks[-1].align_to(now_s2) if history is not None else None
@@ -300,6 +331,7 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
     inputs = [
         f"Sentinel-2 {period}: {len(now_s2.dates)} dates",
         f"Sentinel-1 {period}: {len(now_s1.dates)} passes",
+        quality.summary(),
     ]
     subtitle = f"{period.start:%-d %b %Y} – {period.end:%-d %b %Y}" + (
         f", compared with {reference.start:%-d %b %Y} – {reference.end:%-d %b %Y}"
@@ -328,6 +360,8 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
         verdict,
         movements,
         movement_figures,
+        quality,
+        request.pass_check,
     )
     data = {
         "aoi": aoi.name,
@@ -340,6 +374,7 @@ def run_airfield(request: AirfieldRequest, settings: Settings) -> RunResult:
         "comparison": asdict(comparison) if comparison else None,
         "verdict": verdict.to_dict(),
         "objects": movements.to_dict() if movements else None,
+        "pass_quality": {**quality.to_dict(), "applied": request.pass_check},
     }
     _write_outputs(out_dir, summary, data)
     return RunResult(summary, report, out_dir)

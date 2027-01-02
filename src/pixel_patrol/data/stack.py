@@ -13,6 +13,7 @@ import xarray as xr
 from pyproj import CRS, Transformer
 from pyproj.exceptions import CRSError
 
+from pixel_patrol.data.orbits import DayPasses
 from pixel_patrol.data.timeline import TimeWindow
 
 DEFAULT_PIXEL_SIZE_M = 10.0
@@ -31,6 +32,8 @@ class ImageStack:
         y: ``(H,)`` pixel-centre y coordinates in ``crs``.
         crs: Coordinate reference system of ``x`` and ``y``, e.g. ``"EPSG:32634"``.
         tracks: Sentinel-1 only: relative orbit(s) of each image, or None if unknown.
+        passes: Sentinel-1 only: catalogue metadata (satellite, direction, time, products) of
+            each image's pass(es), or None if unknown.
     """
 
     data: np.ndarray
@@ -40,6 +43,7 @@ class ImageStack:
     y: np.ndarray
     crs: str | None
     tracks: list[tuple[int, ...]] | None = None
+    passes: list[DayPasses] | None = None
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -75,8 +79,12 @@ class ImageStack:
         if all(stack.tracks is not None for stack in stacks):
             joined = [track for stack in stacks for track in stack.tracks or []]
             tracks = [joined[i] for i in order]
+        passes = None
+        if all(stack.passes is not None for stack in stacks):
+            joined_passes = [p for stack in stacks for p in stack.passes or []]
+            passes = [joined_passes[i] for i in order]
         ordered = [dates[i] for i in order]
-        return cls(data[order], ordered, grid.bands, grid.x, grid.y, grid.crs, tracks)
+        return cls(data[order], ordered, grid.bands, grid.x, grid.y, grid.crs, tracks, passes)
 
     # ------------------------------------------------------------------ properties
     @property
@@ -118,7 +126,10 @@ class ImageStack:
         indices = list(indices)
         dates = [self.dates[i] for i in indices]
         tracks = None if self.tracks is None else [self.tracks[i] for i in indices]
-        return ImageStack(self.data[indices], dates, self.bands, self.x, self.y, self.crs, tracks)
+        passes = None if self.passes is None else [self.passes[i] for i in indices]
+        return ImageStack(
+            self.data[indices], dates, self.bands, self.x, self.y, self.crs, tracks, passes
+        )
 
     def subset(self, window: TimeWindow) -> ImageStack:
         """The acquisitions inside ``window``."""
@@ -144,7 +155,9 @@ class ImageStack:
         cols = np.abs(self.x[None, :] - other.x[:, None]).argmin(axis=1)
         rows = np.abs(self.y[None, :] - other.y[:, None]).argmin(axis=1)
         data = self.data[:, rows][:, :, cols]
-        return ImageStack(data, self.dates, self.bands, other.x, other.y, other.crs, self.tracks)
+        return ImageStack(
+            data, self.dates, self.bands, other.x, other.y, other.crs, self.tracks, self.passes
+        )
 
     # ------------------------------------------------------------------ georeferencing
     def pixel_to_lonlat(self, row: float, col: float) -> tuple[float, float]:

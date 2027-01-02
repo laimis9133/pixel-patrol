@@ -16,9 +16,11 @@ from matplotlib.patches import Rectangle
 
 from pixel_patrol.analysis.airfield import AirfieldResult, Sensor, WindowActivity
 from pixel_patrol.analysis.objects import ObjectActivity
+from pixel_patrol.analysis.passqc import PassQuality
 from pixel_patrol.analysis.verdict import Verdict
 from pixel_patrol.data.stack import ImageStack
 from pixel_patrol.report import movement, style
+from pixel_patrol.report.quality import quality_card
 
 KIND_COLOURS = {"long-term": "#ff3b30", "intermittent": "#ffcc00"}
 
@@ -275,6 +277,8 @@ def write_report(
     verdict: Verdict | None = None,
     movements: ObjectActivity | None = None,
     movement_figures: tuple[bytes | None, bytes | None] = (None, None),
+    quality: PassQuality | None = None,
+    quality_applied: bool = True,
 ) -> Path:
     """Write ``report.html`` and return its path.
 
@@ -378,6 +382,7 @@ def write_report(
             )
             + "</details>",
         ),
+        *([quality_card(quality, quality_applied)] if quality is not None else []),
         style.card(
             "Details",
             f"<details><summary>Numbers and data</summary><pre>{html.escape(summary)}</pre>"
